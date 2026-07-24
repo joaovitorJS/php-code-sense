@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compileOnSave": false,
+  "files": [],
+  "references": [
+    { "path": "packages/shared" },
+    { "path": "packages/server" },
+    { "path": "packages/laravel-plugin" },
+    { "path": "packages/client" }
+  ]
+}

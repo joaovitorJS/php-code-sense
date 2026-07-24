@@ -1,0 +1,32 @@
+{
+  "name": "client",
+  "sourceRoot": "packages/client/src",
+  "implicitDependencies": ["server"],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc -b packages/client/tsconfig.json"
+      }
+    },
+    "bundle": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node packages/client/esbuild.config.mjs"
+      }
+    },
+    "package": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["bundle", "^bundle"],
+      "options": {
+        "command": "node packages/client/copy-server-bundle.mjs"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "eslint packages/client/src"
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# Nx
+.nx/cache/
+.nx/workspace-data/
+
+# packaged extension
+*.vsix
+
+# VSCode extension test runner
+.vscode-test/
+
+# logs / OS noise
+*.log
+.DS_Store

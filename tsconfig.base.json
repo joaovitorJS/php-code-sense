@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "composite": true,
+    "declaration": true,
+    "declarationMap": true,
+    "isolatedModules": true,
+    "noUnusedLocals": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "@php-code-sense/shared": ["packages/shared/src/index.ts"],
+      "@php-code-sense/server": ["packages/server/src/index.ts"],
+      "@php-code-sense/server/public": ["packages/server/src/public/index.ts"],
+      "@php-code-sense/laravel-plugin": ["packages/laravel-plugin/src/index.ts"]
+    }
+  }
+}
