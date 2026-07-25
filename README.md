@@ -89,29 +89,61 @@ fixtures/            → projetos Laravel de exemplo para testes de aceitação
 
 ### Fase 0 — Fundação
 
-- [ ] Setup do monorepo (pnpm workspaces / Nx)
-- [ ] CI básico (lint, build, testes) desde o início
-- [ ] Decisão definitiva: `php-parser` vs tree-sitter para o MVP
-- [ ] Repositório de fixtures (projetos Laravel reais pequeno/médio/grande)
+- [x] Setup do monorepo (pnpm workspaces / Nx)
+- [x] CI básico (lint, build, testes) desde o início
+- [x] Decisão definitiva: `php-parser` vs tree-sitter para o MVP
+- [x] Repositório de fixtures (projetos Laravel reais pequeno/médio/grande)
 
 ### Fase 1 — Core PHP mínimo viável
 
-- [ ] Parser + AST funcionando
-- [ ] Indexador single-file
-- [ ] Go to Definition dentro do mesmo arquivo
-- [ ] Hover básico (assinatura)
+- [x] Parser + AST funcionando
+- [x] Indexador single-file
+- [x] Go to Definition dentro do mesmo arquivo
+- [x] Hover básico (assinatura)
 
 **Marco:** navegar dentro de um único arquivo PHP.
 
 ### Fase 2 — Cross-file / projeto inteiro
 
-- [ ] Indexador varre o workspace inteiro (respeitando `.gitignore`)
-- [ ] Ler `composer.json` e resolver autoload PSR-4
-- [ ] Resolver `namespace` e `use` statements
-- [ ] Go to Definition cross-file
-- [ ] Find References
+#### 2.1 — Indexação do workspace inteiro
+- [x] Ao iniciar, percorrer todo o workspace (respeitando `.gitignore`) e alimentar
+      o `SymbolIndex` existente para cada `.php` encontrado — não só os arquivos
+      abertos no editor
+- Teste: rodar contra `fixtures/minimal-laravel-app` e checar que o `SymbolIndex`
+  passa a ter entrada para todos os `.php` do fixture, não só os abertos
 
-**Marco:** navegar entre arquivos de um projeto Laravel real, incluindo vendor.
+#### 2.2 — Parser de autoload PSR-4 (`composer.json`)
+- [x] Módulo isolado que lê o `composer.json` e resolve FQN ↔ caminho de arquivo
+      nos dois sentidos, sem tocar no resto do pipeline ainda
+- Teste: unitário puro contra o `composer.json` do fixture, sem precisar do
+  indexador nem do LSP
+
+#### 2.3 — Namespace e `use` statements por arquivo
+- [x] Estender `walk.ts` para capturar a declaração `namespace` e os `use`
+      (com alias) de cada arquivo, guardando isso na `FileIndex`
+- Teste: fixture com `use` statements — a `FileIndex` resultante deve expor
+  namespace + tabela de aliases corretos
+
+#### 2.4 — Índice global de FQN (a "seam" cross-file)
+- [x] Nova camada que mapeia FQN completo → URI do arquivo que o declara,
+      combinando os dados de 2.1 + 2.2 + 2.3
+- Teste: indexar dois arquivos com classes em namespaces diferentes e consultar
+  o índice global pela FQN de cada uma
+
+#### 2.5 — Go to Definition cross-file
+- [x] Estender `definition.ts`: quando a busca no mesmo arquivo falhar, resolver
+      a referência para FQN (via namespace/use + PSR-4) e consultar o índice global
+- Teste: no fixture, um arquivo que referencia `App\Models\Post` a partir de
+  outro arquivo — Go to Definition deve abrir o arquivo certo
+
+#### 2.6 — Find References cross-file
+- [x] Novo provider `references.ts`: dada uma declaração, varrer o índice global
+      por todas as referências que resolvem para aquela FQN
+- Teste: uma classe usada em 2+ arquivos do fixture — Find References deve listar
+  todos os pontos de uso
+
+**Marco:** navegar entre arquivos de um projeto Laravel real (fixture), incluindo
+Go to Definition e Find References cross-file.
 
 ### Fase 3 — Type Engine
 

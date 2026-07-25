@@ -19,9 +19,17 @@ export interface ReferenceEntry {
   kind: ReferenceKind;
 }
 
+/** One `use` import: the local name code refers to it by, and the FQN it actually points to. */
+export interface ImportEntry {
+  alias: string;
+  fqn: string;
+}
+
 export interface WalkResult {
   symbols: IndexedSymbol[];
   references: ReferenceEntry[];
+  namespace?: string;
+  imports: ImportEntry[];
 }
 
 // php-parser's own types.d.ts is imprecise for some fields (e.g. Class.extends
@@ -99,6 +107,8 @@ function functionSignature(name: string, node: AnyNode, kind: "function" | "meth
 export function walk(program: Program): WalkResult {
   const symbols: IndexedSymbol[] = [];
   const references: ReferenceEntry[] = [];
+  const imports: ImportEntry[] = [];
+  let namespace: string | undefined;
 
   function visitChildren(children: unknown, containerName: string | undefined): void {
     if (Array.isArray(children)) {
@@ -158,9 +168,14 @@ export function walk(program: Program): WalkResult {
 
   function visitCall(node: AnyNode, containerName: string | undefined): void {
     const callee = node.what;
-    if (isNode(callee) && callee.loc) {
+    if (isNode(callee) && callee.kind === "name" && callee.loc) {
+      // plain call (`bar(5)`): the callee IS the name, record it directly as "call".
       const name = nodeName(callee);
       if (name) references.push({ name, range: toRange(callee.loc), kind: "call" });
+    } else {
+      // static call (`Post::find(1)`) or other calleee shape: descend generically so the
+      // "name" case below picks up the class name nested inside (e.g. a staticlookup's `.what`).
+      visitNode(callee, containerName);
     }
     visitChildren(node.arguments, containerName);
   }
@@ -171,13 +186,47 @@ export function walk(program: Program): WalkResult {
     }
   }
 
+  // Reached via generic fallback traversal wherever a bare class/type name
+  // shows up: `new Post()`, `Post::find()`/`Post::class` (staticlookup's
+  // `.what`), parameter/return/property type-hints, instanceof, catch types.
+  function visitName(node: AnyNode): void {
+    if (typeof node.name === "string" && node.loc) {
+      references.push({ name: node.name, range: toRange(node.loc), kind: "name" });
+    }
+  }
+
+  // `use App\{Foo, Bar as Baz};` shares one groupPrefix ("App") across several
+  // useitems; a plain `use Illuminate\...\Model;` is a usegroup of one item
+  // with no prefix, where the item's own name is already the full path.
+  function visitUseGroup(node: AnyNode): void {
+    const groupPrefix = typeof node.name === "string" ? node.name : undefined;
+    const items = Array.isArray(node.items) ? node.items : [];
+
+    for (const item of items) {
+      if (!isNode(item) || typeof item.name !== "string") continue;
+
+      const fqn = groupPrefix ? `${groupPrefix}\\${item.name}` : item.name;
+      const alias = isNode(item.alias) ? nodeName(item.alias) : undefined;
+      imports.push({ alias: alias ?? item.name.split("\\").pop()!, fqn });
+    }
+  }
+
   function visitNode(node: unknown, containerName: string | undefined): void {
     if (!isNode(node)) return;
     switch (node.kind) {
       case "program":
-      case "namespace":
       case "block":
         visitChildren(node.children, containerName);
+        return;
+      case "namespace":
+        if (typeof node.name === "string" && node.name.length > 0) namespace = node.name;
+        visitChildren(node.children, containerName);
+        return;
+      case "usegroup":
+        visitUseGroup(node);
+        return;
+      case "name":
+        visitName(node);
         return;
       case "class":
         visitClass(node);
@@ -215,5 +264,5 @@ export function walk(program: Program): WalkResult {
   }
 
   visitNode(program, undefined);
-  return { symbols, references };
+  return { symbols, references, namespace, imports };
 }

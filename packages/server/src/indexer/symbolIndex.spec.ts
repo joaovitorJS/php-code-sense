@@ -58,4 +58,18 @@ describe("SymbolIndex", () => {
     expect(index.getFileIndex(URI)).toBeUndefined();
     expect(index.findDeclaration(URI, "bar")).toBeUndefined();
   });
+
+  it("exposes the file's namespace and use imports", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        "file:///namespaced.php",
+        "<?php\nnamespace App\\Models;\nuse Illuminate\\Database\\Eloquent\\Model;\nclass Post extends Model {}\n",
+      ),
+    );
+
+    const fileIndex = index.getFileIndex("file:///namespaced.php");
+    expect(fileIndex?.namespace).toBe("App\\Models");
+    expect(fileIndex?.imports).toContainEqual({ alias: "Model", fqn: "Illuminate\\Database\\Eloquent\\Model" });
+  });
 });
