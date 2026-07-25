@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { parseDocument } from "../parser/parseDocument";
+import { SymbolIndex } from "./symbolIndex";
+
+const URI = "file:///test.php";
+const SOURCE = `<?php
+function bar(int $x): int {
+    return $x + 1;
+}
+
+function foo(): int {
+    return bar(5);
+}
+`;
+
+function buildIndex(): SymbolIndex {
+  const index = new SymbolIndex();
+  index.indexDocument(parseDocument(URI, SOURCE));
+  return index;
+}
+
+describe("SymbolIndex", () => {
+  it("finds a declaration by name and kind", () => {
+    const index = buildIndex();
+    const decl = index.findDeclaration(URI, "bar", "function");
+    expect(decl?.name).toBe("bar");
+  });
+
+  it("returns undefined for a declaration that doesn't exist in the file", () => {
+    const index = buildIndex();
+    expect(index.findDeclaration(URI, "doesNotExist")).toBeUndefined();
+  });
+
+  it("finds the symbol at a position landing on a call-site reference", () => {
+    const index = buildIndex();
+    // line 6 (0-based), the `bar` call inside foo() — "    return bar(5);"
+    const hit = index.findSymbolAtPosition(URI, { line: 6, character: 12 });
+    expect(hit?.name).toBe("bar");
+  });
+
+  it("finds the symbol at a position landing exactly on a declaration's name token", () => {
+    const index = buildIndex();
+    // line 1 (0-based): "function bar(int $x): int {" — "bar" starts at character 9
+    const hit = index.findSymbolAtPosition(URI, { line: 1, character: 10 });
+    expect(hit?.name).toBe("bar");
+  });
+
+  it("returns undefined just outside a token's range", () => {
+    const index = buildIndex();
+    // one character past the end of "bar" on the declaration line
+    const hit = index.findSymbolAtPosition(URI, { line: 1, character: 30 });
+    expect(hit).toBeUndefined();
+  });
+
+  it("removeDocument drops the file's index", () => {
+    const index = buildIndex();
+    index.removeDocument(URI);
+    expect(index.getFileIndex(URI)).toBeUndefined();
+    expect(index.findDeclaration(URI, "bar")).toBeUndefined();
+  });
+});

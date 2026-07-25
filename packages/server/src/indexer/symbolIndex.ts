@@ -1,0 +1,67 @@
+import type { Program } from "php-parser";
+import type { Position, Range } from "vscode-languageserver/node";
+import type { ParsedDocument } from "../parser/parseDocument";
+import { walk, type IndexedSymbol, type ReferenceEntry, type SymbolKind } from "./walk";
+
+export interface FileIndex {
+  uri: string;
+  symbols: IndexedSymbol[];
+  references: ReferenceEntry[];
+  errors: Program["errors"];
+}
+
+/** What's under the cursor: a name to resolve, whether it came from a reference or a declaration itself. */
+export interface PositionHit {
+  name: string;
+  range: Range;
+}
+
+function isPositionInRange(position: Position, range: Range): boolean {
+  if (position.line < range.start.line || position.line > range.end.line) return false;
+  if (position.line === range.start.line && position.character < range.start.character) return false;
+  if (position.line === range.end.line && position.character > range.end.character) return false;
+  return true;
+}
+
+/**
+ * Symbol Table for Fase 1: a per-file index of declarations + references.
+ * Keyed by document URI so re-indexing one file never touches another —
+ * the seam Fase 2's cross-file resolution builds on without a rewrite.
+ */
+export class SymbolIndex {
+  private readonly files = new Map<string, FileIndex>();
+
+  indexDocument(parsed: ParsedDocument): FileIndex {
+    const { symbols, references } = walk(parsed.ast);
+    const fileIndex: FileIndex = { uri: parsed.uri, symbols, references, errors: parsed.errors };
+    this.files.set(parsed.uri, fileIndex);
+    return fileIndex;
+  }
+
+  removeDocument(uri: string): void {
+    this.files.delete(uri);
+  }
+
+  getFileIndex(uri: string): FileIndex | undefined {
+    return this.files.get(uri);
+  }
+
+  findDeclaration(uri: string, name: string, kind?: SymbolKind): IndexedSymbol | undefined {
+    const file = this.files.get(uri);
+    if (!file) return undefined;
+    return file.symbols.find((symbol) => symbol.name === name && (!kind || symbol.kind === kind));
+  }
+
+  findSymbolAtPosition(uri: string, position: Position): PositionHit | undefined {
+    const file = this.files.get(uri);
+    if (!file) return undefined;
+
+    const reference = file.references.find((ref) => isPositionInRange(position, ref.range));
+    if (reference) return { name: reference.name, range: reference.range };
+
+    const declaration = file.symbols.find((symbol) => isPositionInRange(position, symbol.nameRange));
+    if (declaration) return { name: declaration.name, range: declaration.nameRange };
+
+    return undefined;
+  }
+}
