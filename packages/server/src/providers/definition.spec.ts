@@ -1,7 +1,15 @@
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "../parser/parseDocument";
 import { SymbolIndex } from "../indexer/symbolIndex";
+import { CrossFileIndex } from "../indexer/crossFileIndex";
+import { loadComposerAutoload } from "../indexer/composerAutoload";
+import { indexWorkspace } from "../indexer/workspaceIndexer";
 import { createDefinitionHandler } from "./definition";
+
+// CLAUDE.md rule 4: every new language feature needs a test running against
+// at least one fixture in fixtures/.
+const FIXTURE_ROOT = fileURLToPath(new URL("../../../../fixtures/minimal-laravel-app", import.meta.url));
 
 const URI = "file:///test.php";
 const SOURCE = `<?php
@@ -46,5 +54,41 @@ describe("createDefinitionHandler", () => {
     // cursor on "Model" in `extends Model` — not declared in this file
     const result = handler({ textDocument: { uri: URI }, position: { line: 3, character: 21 } });
     expect(result).toBeUndefined();
+  });
+
+  it("resolves a cross-file reference through a use import", () => {
+    const index = new SymbolIndex();
+    const modelUri = "file:///models/post.php";
+    const controllerUri = "file:///controllers/post_controller.php";
+
+    index.indexDocument(parseDocument(modelUri, "<?php\nnamespace App\\Models;\nclass Post {}\n"));
+    index.indexDocument(
+      parseDocument(
+        controllerUri,
+        "<?php\nnamespace App\\Http\\Controllers;\nuse App\\Models\\Post;\nclass C {\n    public function f() {\n        return new Post();\n    }\n}\n",
+      ),
+    );
+
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const handler = createDefinitionHandler(index, crossFileIndex);
+    // line 5 (0-based): "        return new Post();" — cursor on "Post"
+    const result = handler({ textDocument: { uri: controllerUri }, position: { line: 5, character: 20 } });
+
+    expect(result?.uri).toBe(modelUri);
+  });
+
+  it("resolves a cross-file reference against the real fixture", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+    const handler = createDefinitionHandler(index, crossFileIndex);
+
+    const controllerUri = pathToFileURL(`${FIXTURE_ROOT}/app/Http/Controllers/PostController.php`).href;
+    // line 10 (0-based): "        return Post::find($id);" — cursor on "Post"
+    const result = handler({ textDocument: { uri: controllerUri }, position: { line: 10, character: 16 } });
+
+    const postUri = pathToFileURL(`${FIXTURE_ROOT}/app/Models/Post.php`).href;
+    expect(result?.uri).toBe(postUri);
   });
 });

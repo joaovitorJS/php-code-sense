@@ -106,38 +106,38 @@ fixtures/            → projetos Laravel de exemplo para testes de aceitação
 ### Fase 2 — Cross-file / projeto inteiro
 
 #### 2.1 — Indexação do workspace inteiro
-- [ ] Ao iniciar, percorrer todo o workspace (respeitando `.gitignore`) e alimentar
+- [x] Ao iniciar, percorrer todo o workspace (respeitando `.gitignore`) e alimentar
       o `SymbolIndex` existente para cada `.php` encontrado — não só os arquivos
       abertos no editor
 - Teste: rodar contra `fixtures/minimal-laravel-app` e checar que o `SymbolIndex`
   passa a ter entrada para todos os `.php` do fixture, não só os abertos
 
 #### 2.2 — Parser de autoload PSR-4 (`composer.json`)
-- [ ] Módulo isolado que lê o `composer.json` e resolve FQN ↔ caminho de arquivo
+- [x] Módulo isolado que lê o `composer.json` e resolve FQN ↔ caminho de arquivo
       nos dois sentidos, sem tocar no resto do pipeline ainda
 - Teste: unitário puro contra o `composer.json` do fixture, sem precisar do
   indexador nem do LSP
 
 #### 2.3 — Namespace e `use` statements por arquivo
-- [ ] Estender `walk.ts` para capturar a declaração `namespace` e os `use`
+- [x] Estender `walk.ts` para capturar a declaração `namespace` e os `use`
       (com alias) de cada arquivo, guardando isso na `FileIndex`
 - Teste: fixture com `use` statements — a `FileIndex` resultante deve expor
   namespace + tabela de aliases corretos
 
 #### 2.4 — Índice global de FQN (a "seam" cross-file)
-- [ ] Nova camada que mapeia FQN completo → URI do arquivo que o declara,
+- [x] Nova camada que mapeia FQN completo → URI do arquivo que o declara,
       combinando os dados de 2.1 + 2.2 + 2.3
 - Teste: indexar dois arquivos com classes em namespaces diferentes e consultar
   o índice global pela FQN de cada uma
 
 #### 2.5 — Go to Definition cross-file
-- [ ] Estender `definition.ts`: quando a busca no mesmo arquivo falhar, resolver
+- [x] Estender `definition.ts`: quando a busca no mesmo arquivo falhar, resolver
       a referência para FQN (via namespace/use + PSR-4) e consultar o índice global
 - Teste: no fixture, um arquivo que referencia `App\Models\Post` a partir de
   outro arquivo — Go to Definition deve abrir o arquivo certo
 
 #### 2.6 — Find References cross-file
-- [ ] Novo provider `references.ts`: dada uma declaração, varrer o índice global
+- [x] Novo provider `references.ts`: dada uma declaração, varrer o índice global
       por todas as referências que resolvem para aquela FQN
 - Teste: uma classe usada em 2+ arquivos do fixture — Find References deve listar
   todos os pontos de uso

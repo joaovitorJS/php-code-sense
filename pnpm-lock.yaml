@@ -63,6 +63,9 @@ importers:
       '@php-code-sense/shared':
         specifier: workspace:*
         version: link:../shared
+      ignore:
+        specifier: ^7.0.6
+        version: 7.0.6
       php-parser:
         specifier: ^3.1.5
         version: 3.7.0

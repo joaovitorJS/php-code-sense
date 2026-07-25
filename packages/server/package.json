@@ -16,8 +16,9 @@
   },
   "dependencies": {
     "@php-code-sense/shared": "workspace:*",
+    "ignore": "^7.0.6",
+    "php-parser": "^3.1.5",
     "vscode-languageserver": "^9.0.1",
-    "vscode-languageserver-textdocument": "^1.0.12",
-    "php-parser": "^3.1.5"
+    "vscode-languageserver-textdocument": "^1.0.12"
   }
 }
