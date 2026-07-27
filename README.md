@@ -145,12 +145,122 @@ fixtures/            → projetos Laravel de exemplo para testes de aceitação
 **Marco:** navegar entre arquivos de um projeto Laravel real (fixture), incluindo
 Go to Definition e Find References cross-file.
 
-### Fase 3 — Type Engine
+### Fase 3 — Resolução de Símbolos, Tipos e Autocomplete
 
-- [ ] Inferência de tipos (retorno de função → propagação de tipo)
-- [ ] Parsing de docblocks (`@param`, `@return`, `@var`)
-- [ ] Resolver herança (extends/implements/traits)
-- [ ] Integração com stubs do PHP core
+#### 3.1 — Estrutura do Symbol Index
+- [ ] Criar uma estrutura global para armazenar símbolos do workspace
+- [ ] Indexar:
+      - Classes
+      - Interfaces
+      - Traits
+      - Enums
+      - Funções
+      - Constantes
+      - Métodos
+      - Propriedades
+- [ ] Armazenar FQN, arquivo, range, namespace e modificadores
+- Teste: consultar o índice por FQN e recuperar corretamente o símbolo correspondente
+
+#### 3.2 — Resolução de nomes
+- [ ] Resolver símbolos considerando namespace atual
+- [ ] Resolver `use`
+- [ ] Resolver aliases (`use Foo as Bar`)
+- [ ] Resolver nomes totalmente qualificados
+- [ ] Resolver `self`, `static` e `parent`
+- Teste: resolver corretamente uma referência para sua classe real em diferentes contextos
+
+#### 3.3 — Autocomplete global
+- [ ] Completar classes após `new`
+- [ ] Completar namespaces
+- [ ] Completar imports
+- [ ] Completar classes em `extends`
+- [ ] Completar interfaces em `implements`
+- [ ] Completar traits em `use`
+- [ ] Completar funções globais
+- [ ] Completar constantes globais
+- Teste: sugerir corretamente símbolos do workspace sem depender de inferência de tipos
+
+#### 3.4 — Autocomplete estático
+- [ ] Resolver classes conhecidas em acessos estáticos
+- [ ] Sugerir métodos estáticos
+- [ ] Sugerir constantes de classe
+- [ ] Sugerir propriedades estáticas
+- Teste: `User::` deve listar corretamente todos os membros estáticos
+
+#### 3.5 — Parsing de DocBlocks
+- [ ] Ler `@param`
+- [ ] Ler `@return`
+- [ ] Ler `@var`
+- [ ] Ler `@property`
+- [ ] Ler `@method`
+- [ ] Suportar nullable, union, intersection e arrays tipados
+- Teste: recuperar corretamente os tipos declarados em DocBlocks
+
+#### 3.6 — Modelo interno de tipos
+- [ ] Implementar representação interna para:
+      - Escalares
+      - Classes
+      - Arrays
+      - Union Types
+      - Intersection Types
+      - Nullable
+      - Mixed
+      - Void
+      - Never
+      - Self
+      - Static
+      - Parent
+- Teste: serializar qualquer tipo PHP para a representação interna
+
+#### 3.7 — Inferência básica
+- [ ] Inferir tipos provenientes de `new`
+- [ ] Inferir tipos de parâmetros
+- [ ] Inferir tipos de propriedades tipadas
+- [ ] Inferir retornos declarados
+- [ ] Inferir retornos obtidos por DocBlocks
+- [ ] Inferir tipos de chamadas de função
+- [ ] Inferir tipos de chamadas de método
+- Teste: inferir corretamente o tipo de variáveis simples
+
+#### 3.8 — Propagação de tipos
+- [ ] Propagar tipos entre atribuições
+- [ ] Propagar tipos por retorno de função
+- [ ] Propagar tipos em cadeias de chamadas
+- [ ] Propagar tipos em propriedades
+- Teste: uma variável derivada deve manter corretamente o tipo original
+
+#### 3.9 — Hierarquia de tipos
+- [ ] Resolver `extends`
+- [ ] Resolver `implements`
+- [ ] Resolver traits
+- [ ] Resolver herança entre interfaces
+- [ ] Resolver sobrescritas
+- [ ] Resolver aliases e precedência de traits
+- Teste: recuperar todos os membros herdados de uma classe
+
+#### 3.10 — Stubs do PHP
+- [ ] Carregar os stubs do PHP Core
+- [ ] Indexar classes internas
+- [ ] Indexar funções internas
+- [ ] Indexar constantes internas
+- [ ] Indexar assinaturas de métodos e funções
+- [ ] Indexar tipos de retorno
+- Teste: resolver corretamente símbolos nativos como `DateTime`, `PDO` e `array_map`
+- Hint: utilizar os stubs oficiais do `JetBrains/phpstorm-stubs` como fonte de verdade para os símbolos nativos do PHP.
+
+#### 3.11 — Autocomplete orientado por tipos
+- [ ] Resolver o tipo da expressão
+- [ ] Resolver a classe correspondente
+- [ ] Sugerir métodos
+- [ ] Sugerir propriedades
+- [ ] Sugerir constantes
+- [ ] Considerar herança
+- [ ] Considerar traits
+- [ ] Considerar interfaces
+- [ ] Respeitar visibilidade
+- Teste: `$user->` deve sugerir corretamente membros próprios, herdados e provenientes de traits
+
+**Marco:** autocomplete inteligente baseado em inferência de tipos, considerando herança, interfaces, traits e stubs do PHP.
 
 **Marco:** autocomplete de métodos considerando herança e traits.
 
