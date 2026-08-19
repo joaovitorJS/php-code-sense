@@ -19,6 +19,9 @@ import { createDefinitionHandler } from "./providers/definition";
 import { createHoverHandler } from "./providers/hover";
 import { createReferencesHandler } from "./providers/references";
 import { createCompletionHandler } from "./providers/completion";
+import { computeDiagnostics } from "./providers/diagnostics";
+import { createPrepareRenameHandler, createRenameHandler } from "./providers/rename";
+import { createCodeActionHandler } from "./providers/codeActions";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { getRegisteredPlugins } from "./pluginRegistry";
 import { createPluginContext } from "./pluginContext";
@@ -54,6 +57,8 @@ export function startServer(): void {
         definitionProvider: true,
         referencesProvider: true,
         completionProvider: { triggerCharacters: ["\\"] },
+        renameProvider: { prepareProvider: true },
+        codeActionProvider: true,
       },
     };
   });
@@ -80,8 +85,18 @@ export function startServer(): void {
     if (primaryRoot) crossFileIndex = new CrossFileIndex(primaryRoot, symbolIndex, loadComposerAutoload(primaryRoot));
   });
 
+  // Fase 7.1/7.2: pushed after every (re)index — not requested by the client,
+  // so no capability flag is needed, just `connection.sendDiagnostics`.
+  function publishDiagnostics(uri: string): void {
+    const fileIndex = symbolIndex.getFileIndex(uri);
+    if (!fileIndex) return;
+    const { plugins, pluginContext } = activePlugins();
+    connection.sendDiagnostics({ uri, diagnostics: computeDiagnostics(symbolIndex, crossFileIndex, fileIndex, plugins, pluginContext) });
+  }
+
   function reindex(document: TextDocument): void {
     symbolIndex.indexDocument(parseDocument(document.uri, document.getText()));
+    publishDiagnostics(document.uri);
   }
 
   function getLineText(uri: string, line: number): string | undefined {
@@ -111,7 +126,10 @@ export function startServer(): void {
 
   documents.onDidOpen((event) => reindex(event.document));
   documents.onDidChangeContent((event) => reindex(event.document));
-  documents.onDidClose((event) => symbolIndex.removeDocument(event.document.uri));
+  documents.onDidClose((event) => {
+    symbolIndex.removeDocument(event.document.uri);
+    connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
+  });
 
   connection.onDefinition((params) => {
     const { plugins, pluginContext } = activePlugins();
@@ -119,6 +137,9 @@ export function startServer(): void {
   });
   connection.onHover(createHoverHandler(symbolIndex));
   connection.onReferences((params) => createReferencesHandler(symbolIndex)(params));
+  connection.onPrepareRename((params) => createPrepareRenameHandler(symbolIndex)(params));
+  connection.onRenameRequest((params) => createRenameHandler(symbolIndex)(params));
+  connection.onCodeAction((params) => createCodeActionHandler(symbolIndex)(params));
   connection.onCompletion((params) => {
     const { plugins, pluginContext } = activePlugins();
     return createCompletionHandler(symbolIndex, getLineText, crossFileIndex, plugins, pluginContext)(params);

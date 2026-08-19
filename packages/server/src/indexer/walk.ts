@@ -5,7 +5,7 @@ import { resolveBareNameFqn } from "./nameResolution";
 import { parseType, type PhpType } from "../types/phpType";
 
 export type SymbolKind = "class" | "interface" | "trait" | "enum" | "function" | "method" | "property" | "constant" | "variable";
-export type ReferenceKind = "call" | "name" | "variable" | "string-argument";
+export type ReferenceKind = "call" | "name" | "variable" | "string-argument" | "method-call";
 
 export interface SymbolModifiers {
   visibility?: "public" | "protected" | "private";
@@ -98,6 +98,17 @@ export interface ReferenceEntry {
    * no such argument, or it's not in one of these two recognized shapes.
    */
   siblingDataKeys?: string[];
+  /**
+   * Only for `kind: "method-call"` (`$x->method()`) — the receiver's bare
+   * variable name, when the receiver is a plain `$variable` (e.g. `"post"` for
+   * `$post->save()`, or `"this"` for `$this->save()`). `undefined` for
+   * anything else a receiver could be (a chained call, a property access,
+   * ...). Note `"this"` is never actually resolvable today — it's never
+   * *assigned*, and type inference (Fase 3.8) only tracks assignments — so a
+   * consumer trying to infer its type will safely come up empty rather than
+   * guess, same limitation as completion's `$post->author()->` gap.
+   */
+  receiverVariableName?: string;
 }
 
 /** One `use` import: the local name code refers to it by, and the FQN it actually points to. */
@@ -580,6 +591,25 @@ export function walk(program: Program): WalkResult {
     });
   }
 
+  // `$post->save()` — the method name (`callee.offset`) as its own reference,
+  // tagging the receiver's variable name when it's a plain `$variable` (the
+  // only shape Fase 7's diagnostics can resolve a type for).
+  function visitMethodCall(propertylookup: AnyNode): void {
+    const offset = propertylookup.offset;
+    if (!isNode(offset) || offset.kind !== "identifier" || typeof offset.name !== "string" || !offset.loc) return;
+
+    const receiver = propertylookup.what;
+    const receiverVariableName = isNode(receiver) && receiver.kind === "variable" && typeof receiver.name === "string" ? receiver.name : undefined;
+
+    references.push({
+      name: offset.name,
+      range: toRange(offset.loc),
+      kind: "method-call",
+      containerClassName: currentClassName,
+      receiverVariableName,
+    });
+  }
+
   function visitCall(node: AnyNode, containerName: string | undefined): void {
     const callee = node.what;
     if (isNode(callee) && callee.kind === "name" && callee.loc) {
@@ -587,6 +617,7 @@ export function walk(program: Program): WalkResult {
       const name = nodeName(callee);
       if (name) references.push({ name, range: toRange(callee.loc), kind: "call", containerClassName: currentClassName });
     } else {
+      if (isNode(callee) && callee.kind === "propertylookup") visitMethodCall(callee);
       // static call (`Post::find(1)`) or other calleee shape: descend generically so the
       // "name" case below picks up the class name nested inside (e.g. a staticlookup's `.what`).
       visitNode(callee, containerName);

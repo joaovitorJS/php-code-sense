@@ -394,10 +394,56 @@ arquivo final.
 
 ### Fase 7 — Diagnostics e Refactoring
 
-- [ ] Erros de sintaxe em tempo real
-- [ ] Detectar chamadas a métodos/classes inexistentes
-- [ ] Rename Symbol seguro em todo o projeto
-- [ ] Code actions (ex: "criar método que não existe")
+- [x] Erros de sintaxe em tempo real (os próprios erros recuperados pelo
+      `php-parser` — `suppressErrors` já os coleta em vez de abortar — mapeados
+      direto pra `textDocument/publishDiagnostics`, publicados a cada
+      abertura/edição de arquivo)
+- [x] Detectar chamadas a métodos/classes inexistentes (classe em `new`/
+      `extends`/`instanceof`/etc., função em chamada direta, e método em
+      `$x->metodo()` quando o tipo de `$x` é conhecido)
+- [x] Rename Symbol seguro em todo o projeto (escopo: apenas classes/
+      interfaces/traits/enums)
+- [x] Code actions (ex: "criar método que não existe")
+
+**Marco:** diagnostics básicos, rename multi-arquivo, e a primeira code action
+funcionando.
+
+**Nota de arquitetura / escopo:** "detectar chamadas inexistentes" tem um viés
+deliberado pra falso-negativo em vez de falso-positivo — deixar de avisar
+custa bem menos que um aviso errado. Concretamente, ficam de fora (sem
+diagnóstico, não travam nada): `new $classeDinamica()`/`$fn()` (nome não é uma
+string literal), o receptor de uma chamada encadeada (`$post->autor()->x()`),
+e `$this` (nunca é de fato *atribuído*, e a inferência de tipo — Fase 3.8 — só
+rastreia atribuições). Uma classe com `__call`/`__get`/`__set` em qualquer
+ponto da hierarquia, ou um membro virtual contribuído por plugin (ex: colunas
+`$fillable` do Eloquent), suprime o diagnóstico de método daquela classe
+inteira — de outro modo, todo Model Eloquent apareceria cheio de "método não
+encontrado" nos atributos mágicos. `implements Foo`/`extends` de interface/
+`use Trait;` também não são cobertos: `walk.ts` nunca capturou esses nomes
+como referências navegáveis (só o `extends` de classe é) — pré-existente,
+não nasceu nesta fase.
+
+Isso expôs mais uma lacuna real de wiring: `visitCall` (Fase 5/6) só capturava
+o nome da classe em `Post::metodo()` (via o "name" aninhado no `staticlookup`)
+e nunca capturou `$x->metodo()` como referência nenhuma — não havia dado
+algum pra checar. Novo `ReferenceKind: "method-call"`, guardando o nome do
+método e (só quando o receptor é uma variável simples, tipo `$post`, nunca um
+encadeamento) o nome dessa variável — reaproveitado por `inferVariableTypeAtPosition`
+(a mesma inferência de tipo da Fase 3.8/3.11) pra saber a classe do receptor.
+
+Rename reaproveita majoritariamente o mesmo casamento por FQN do Find
+References (Fase 2.6) — só troca `Location` por `TextEdit` — mas ficou restrito
+a classes/interfaces/traits/enums: renomear função/método precisaria resolver
+todo call-site por tipo de receptor, e renomear variável precisaria de escopo
+real por função (não só "mesmo arquivo") pra não invadir uma variável
+homônima de outra função — nenhum dos dois existe hoje. `findIndexedDeclarationUri`
+só casa símbolos classlike, então qualquer outra coisa já reporta corretamente
+"não é possível renomear" em vez de tentar um rename parcial arriscado.
+
+Code action reaproveita o campo `data` do diagnóstico (não faz parsing da
+mensagem em português) — o diagnóstico de método ausente já carrega a FQN da
+classe e o nome do método, e a code action só insere um stub de método logo
+antes do `}` de fechamento da classe.
 
 ### Fase 8 — Performance e robustez
 

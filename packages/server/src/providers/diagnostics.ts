@@ -1,0 +1,193 @@
+import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
+import { DiagnosticSeverity, type Diagnostic, type Range } from "vscode-languageserver/node";
+import { findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
+import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
+import { getAllMembers } from "../types/hierarchy";
+import { inferVariableTypeAtPosition } from "../types/propagation";
+
+const SOURCE = "php-code-sense";
+
+/** `Diagnostic.code` for a missing-method diagnostic — what `codeActions.ts`'s "create method" quick fix keys off of. */
+export const MISSING_METHOD_CODE = "missing-method";
+
+/** `Diagnostic.data` for a `MISSING_METHOD_CODE` diagnostic — everything the "create method" quick fix needs, without re-parsing the human-readable message. */
+export interface MissingMethodData {
+  fqn: string;
+  methodName: string;
+}
+
+// PHP's own scalar/pseudo-type keywords — `visitName` (walk.ts) captures every
+// bare "name" node it sees, including parameter/return/property type-hints,
+// with no way to tell "this came from a type-hint" from "this came from
+// `new X()`" after the fact. These never name a real declared class, so they'd
+// otherwise all misfire as "class not found". `self`/`static`/`parent` are
+// normally resolved to a real, indexed class by `resolveReferenceFqn` — listed
+// here only as a safety net for the (already-invalid-PHP) case of them
+// appearing with no enclosing class to resolve against.
+const PSEUDO_TYPES = new Set([
+  "int",
+  "float",
+  "string",
+  "bool",
+  "boolean",
+  "array",
+  "object",
+  "callable",
+  "iterable",
+  "mixed",
+  "void",
+  "never",
+  "null",
+  "false",
+  "true",
+  "self",
+  "static",
+  "parent",
+]);
+
+interface PhpParserErrorLike {
+  message: string;
+  loc?: { start: { line: number; column: number }; end: { line: number; column: number } };
+}
+
+function toErrorRange(loc: NonNullable<PhpParserErrorLike["loc"]>): Range {
+  return {
+    start: { line: loc.start.line - 1, character: loc.start.column },
+    end: { line: loc.end.line - 1, character: loc.end.column },
+  };
+}
+
+/** Fase 7.1: php-parser's own recovered syntax errors (`suppressErrors` keeps parsing instead of throwing), mapped straight to LSP diagnostics. */
+export function syntaxDiagnostics(fileIndex: FileIndex): Diagnostic[] {
+  return (fileIndex.errors as PhpParserErrorLike[])
+    .filter((error): error is PhpParserErrorLike & { loc: NonNullable<PhpParserErrorLike["loc"]> } => Boolean(error.loc))
+    .map((error) => ({
+      severity: DiagnosticSeverity.Error,
+      range: toErrorRange(error.loc),
+      message: error.message.replace(/^Parse Error : /, ""),
+      source: SOURCE,
+    }));
+}
+
+function classExists(symbolIndex: SymbolIndex, fileIndex: FileIndex, name: string, containerClassName: string | undefined): boolean {
+  if (PSEUDO_TYPES.has(name.toLowerCase())) return true;
+  const fqn = resolveReferenceFqn(fileIndex, name, containerClassName);
+  return Boolean(findIndexedDeclarationUri(symbolIndex, fqn));
+}
+
+// Mirrors `inferFunctionCallType`'s own resolution exactly (Fase 3.7/3.10) — a
+// completely unqualified call falls back to the global namespace, same as PHP
+// itself, which is what makes native/stub functions resolve here too.
+function functionExists(symbolIndex: SymbolIndex, fileIndex: FileIndex, name: string, containerClassName: string | undefined): boolean {
+  const fqn = resolveReferenceFqn(fileIndex, name, containerClassName);
+  const found = findSymbolByFqn(symbolIndex, fqn) ?? (fileIndex.namespace && !name.includes("\\") ? findSymbolByFqn(symbolIndex, name) : undefined);
+  return found?.symbol.kind === "function";
+}
+
+function hasMagicMemberAccess(members: ReturnType<typeof getAllMembers>): boolean {
+  return members.some((member) => member.symbol.kind === "method" && ["__call", "__get", "__set"].includes(member.symbol.name));
+}
+
+function isVirtualMethod(
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
+  fqn: string,
+  methodName: string,
+): boolean {
+  if (!pluginContext) return false;
+  return plugins.some((plugin) =>
+    (plugin.provideVirtualMembers?.(fqn, pluginContext) ?? []).some((member) => member.kind === "method" && member.name === methodName),
+  );
+}
+
+/**
+ * Fase 7.2: flags references the core can't resolve to anything real — an
+ * unqualified class name, a bare function call, or a method call on a
+ * variable whose type IS known. Deliberately conservative: a missed
+ * diagnostic is far cheaper than a false one, so anything the core can't
+ * confidently resolve (a dynamic `new $class()`/`$fn()`, a chained-call
+ * receiver, `$this` — never actually *assigned*, so type inference has
+ * nothing to trace) is silently skipped, not guessed at. A class with
+ * `__call`/`__get`/`__set` anywhere in its hierarchy, or a plugin-contributed
+ * virtual member (e.g. Eloquent's `$fillable` columns), suppresses the
+ * corresponding method-call diagnostic — those really do exist at runtime.
+ *
+ * Known gap, not attempted here: `implements Foo`/interface `extends`/`use
+ * TraitX;` bare names aren't captured as position-addressable references at
+ * all (only a class's single `extends` is) — so a broken one of those goes
+ * unflagged. Pre-existing scope of `walk.ts`'s reference capture, not
+ * something this diagnostic pass changes.
+ */
+export function referenceDiagnostics(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex | undefined,
+  fileIndex: FileIndex,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+): Diagnostic[] {
+  if (!crossFileIndex) return [];
+
+  const diagnostics: Diagnostic[] = [];
+
+  for (const reference of fileIndex.references) {
+    if (reference.kind === "name" && !classExists(symbolIndex, fileIndex, reference.name, reference.containerClassName)) {
+      diagnostics.push({
+        severity: DiagnosticSeverity.Warning,
+        range: reference.range,
+        message: `Classe "${reference.name}" não encontrada.`,
+        source: SOURCE,
+      });
+      continue;
+    }
+
+    if (reference.kind === "call" && !functionExists(symbolIndex, fileIndex, reference.name, reference.containerClassName)) {
+      diagnostics.push({
+        severity: DiagnosticSeverity.Warning,
+        range: reference.range,
+        message: `Função "${reference.name}" não encontrada.`,
+        source: SOURCE,
+      });
+      continue;
+    }
+
+    if (reference.kind === "method-call" && reference.receiverVariableName) {
+      const receiverType = inferVariableTypeAtPosition(
+        symbolIndex,
+        crossFileIndex,
+        fileIndex,
+        reference.receiverVariableName,
+        reference.range.start,
+        reference.containerClassName,
+      );
+      if (receiverType?.kind !== "class") continue;
+
+      const members = getAllMembers(symbolIndex, crossFileIndex, receiverType.name);
+      if (hasMagicMemberAccess(members)) continue;
+      if (members.some((member) => member.symbol.kind === "method" && member.symbol.name === reference.name)) continue;
+      if (isVirtualMethod(plugins, pluginContext, receiverType.name, reference.name)) continue;
+
+      const data: MissingMethodData = { fqn: receiverType.name, methodName: reference.name };
+      diagnostics.push({
+        severity: DiagnosticSeverity.Warning,
+        range: reference.range,
+        message: `Método "${reference.name}" não encontrado em ${receiverType.name}.`,
+        source: SOURCE,
+        code: MISSING_METHOD_CODE,
+        data,
+      });
+    }
+  }
+
+  return diagnostics;
+}
+
+/** Both diagnostic passes together — what the server actually publishes per document. */
+export function computeDiagnostics(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex | undefined,
+  fileIndex: FileIndex,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+): Diagnostic[] {
+  return [...syntaxDiagnostics(fileIndex), ...referenceDiagnostics(symbolIndex, crossFileIndex, fileIndex, plugins, pluginContext)];
+}

@@ -567,4 +567,34 @@ describe("walk", () => {
     expect(stringArgsOf("b")?.siblingDataKeys).toBeUndefined();
     expect(stringArgsOf("c")?.siblingDataKeys).toBeUndefined();
   });
+
+  it("captures a method-call reference for $x->method(), tagging the receiver's plain variable name", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\n$post->save();\n");
+    const { references } = walk(ast);
+
+    const ref = references.find((r) => r.kind === "method-call" && r.name === "save");
+    expect(ref?.receiverVariableName).toBe("post");
+  });
+
+  it("leaves receiverVariableName undefined for a chained call or a property access, but captures $this like any other variable", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n  public function m() {\n    $post->author()->save();\n    $post->prop->save();\n    $this->save();\n  }\n}\n",
+    );
+    const { references } = walk(ast);
+
+    const saveRefs = references.filter((r) => r.kind === "method-call" && r.name === "save");
+    expect(saveRefs.map((r) => r.receiverVariableName)).toEqual([undefined, undefined, "this"]);
+
+    // still captures the intermediate method-calls (author()) and receiver variable references
+    expect(references.some((r) => r.kind === "method-call" && r.name === "author" && r.receiverVariableName === "post")).toBe(true);
+  });
+
+  it("still captures a static call's class reference alongside a method-call's own receiver", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nPost::find(1);\n$post->save();\n");
+    const { references } = walk(ast);
+
+    expect(references.some((r) => r.kind === "name" && r.name === "Post")).toBe(true);
+    expect(references.some((r) => r.kind === "method-call" && r.name === "save" && r.receiverVariableName === "post")).toBe(true);
+  });
 });
