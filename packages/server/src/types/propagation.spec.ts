@@ -5,7 +5,7 @@ import { SymbolIndex } from "../indexer/symbolIndex";
 import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
-import { inferVariableTypeAtPosition } from "./propagation";
+import { inferVariableTypeAtPosition, receiverClassFqn } from "./propagation";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -126,5 +126,39 @@ describe("inferVariableTypeAtPosition", () => {
 
     const type = inferVariableTypeAtPosition(index, crossFileIndex, controllerFile!, "post", END);
     expect(type).toEqual({ kind: "class", name: "App\\Models\\Post" });
+  });
+});
+
+describe("receiverClassFqn", () => {
+  it("resolves `this` to the enclosing class, even though `this` is never assigned", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nnamespace App;\nclass Post {\n  public function f() {}\n}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(receiverClassFqn(index, crossFileIndex, fileIndex, "this", END, "Post")).toBe("App\\Post");
+  });
+
+  it("returns undefined for `this` with no enclosing class", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\necho 1;\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(receiverClassFqn(index, crossFileIndex, fileIndex, "this", END, undefined)).toBeUndefined();
+  });
+
+  it("resolves a plain variable via inferVariableTypeAtPosition, only when it's a class type", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nclass Post {}\n$post = new Post();\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(receiverClassFqn(index, crossFileIndex, fileIndex, "post", END, undefined)).toBe("Post");
+  });
+
+  it("returns undefined for an unresolvable receiver (e.g. an undeclared variable)", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\necho $undeclared;\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(receiverClassFqn(index, crossFileIndex, fileIndex, "undeclared", END, undefined)).toBeUndefined();
   });
 });

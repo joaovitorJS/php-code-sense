@@ -54,13 +54,69 @@ describe("createPrepareRenameHandler / createRenameHandler", () => {
     expect(edit?.changes?.[uri]).toHaveLength(2);
   });
 
-  it("prepareRename reports 'not renameable' for a function reference", () => {
+  it("Fase 9.4: renames a global function's declaration and every call site", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///a.php";
+    index.indexDocument(parseDocument(uri, "<?php\nfunction bar() {}\nbar();\nbar();\n"));
+
+    // line 1 (0-based): "function bar() {}" — cursor on "bar"
+    const prepare = createPrepareRenameHandler(index)({ textDocument: { uri }, position: { line: 1, character: 10 } });
+    expect(prepare?.placeholder).toBe("bar");
+
+    const edit = createRenameHandler(index)({ textDocument: { uri }, position: { line: 1, character: 10 }, newName: "baz" });
+    expect(edit?.changes?.[uri]).toHaveLength(3); // declaration + 2 call sites
+    expect(edit?.changes?.[uri]?.every((e) => e.newText === "baz")).toBe(true);
+  });
+
+  it("Fase 9.4: renames a function starting from a call site too, not just the declaration", () => {
     const index = new SymbolIndex();
     const uri = "file:///a.php";
     index.indexDocument(parseDocument(uri, "<?php\nfunction bar() {}\nbar();\n"));
 
-    expect(createPrepareRenameHandler(index)({ textDocument: { uri }, position: { line: 2, character: 0 } })).toBeUndefined();
-    expect(createRenameHandler(index)({ textDocument: { uri }, position: { line: 2, character: 0 }, newName: "baz" })).toBeUndefined();
+    // line 2 (0-based): "bar();" — cursor on the call, not the declaration
+    const edit = createRenameHandler(index)({ textDocument: { uri }, position: { line: 2, character: 0 }, newName: "baz" });
+    expect(edit?.changes?.[uri]).toHaveLength(2);
+  });
+
+  it("Fase 9.4: renames a method's declaration and only the call-sites resolving to that exact class (not a same-named method elsewhere)", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///a.php";
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\nclass Post {\n  public function save() {}\n}\nclass Invoice {\n  public function save() {}\n}\n$post = new Post();\n$post->save();\n$invoice = new Invoice();\n$invoice->save();\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    // line 2 (0-based): "  public function save() {}" — "save" starts at character 18
+    const edit = createRenameHandler(index, crossFileIndex)({ textDocument: { uri }, position: { line: 2, character: 20 }, newName: "persist" });
+    const postFileEdits = edit?.changes?.[uri] ?? [];
+
+    // exactly 2 edits: Post's own declaration + $post->save() — never Invoice's save()
+    expect(postFileEdits).toHaveLength(2);
+    expect(postFileEdits.every((e) => e.newText === "persist")).toBe(true);
+    // line 5 (Invoice::save's own declaration) must be untouched
+    expect(postFileEdits.some((e) => e.range.start.line === 5)).toBe(false);
+    // line 9 ($invoice->save()) must be untouched
+    expect(postFileEdits.some((e) => e.range.start.line === 9)).toBe(false);
+  });
+
+  it("Fase 9.4: renaming a method skips a call-site whose receiver type can't be resolved (a chained call)", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///a.php";
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\nclass Post {\n  public function author() { return $this; }\n  public function save() {}\n}\nfunction f() {\n  $x = new Post();\n  $x->author()->save();\n}\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    // line 3 (0-based): "  public function save() {}" — "save" starts at character 18
+    const edit = createRenameHandler(index, crossFileIndex)({ textDocument: { uri }, position: { line: 3, character: 20 }, newName: "persist" });
+    // only the declaration itself — the chained call's receiver isn't resolved, so it's skipped, not guessed at
+    expect(edit?.changes?.[uri]).toHaveLength(1);
   });
 
   it("reports 'not renameable' for a magic-string call argument", () => {
@@ -109,5 +165,71 @@ describe("createPrepareRenameHandler / createRenameHandler", () => {
     const controllerUri = pathToFileURL(`${FIXTURE_ROOT}/app/Http/Controllers/PostController.php`).href;
     expect(touchedUris).toContain(controllerUri);
     expect(edit?.changes?.[controllerUri]?.every((e) => e.newText === "Article")).toBe(true);
+  });
+
+  it("Fase 9.4, against the real fixture: renames App\\Models\\Post::publish and updates its cross-file call site", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+
+    const modelUri = pathToFileURL(`${FIXTURE_ROOT}/app/Models/Post.php`).href;
+    // line 20 (0-based): "    public function publish(): void" — "publish" starts at column 20
+    const prepare = createPrepareRenameHandler(index, crossFileIndex)({ textDocument: { uri: modelUri }, position: { line: 20, character: 22 } });
+    expect(prepare?.placeholder).toBe("publish");
+
+    const edit = createRenameHandler(index, crossFileIndex)({
+      textDocument: { uri: modelUri },
+      position: { line: 20, character: 22 },
+      newName: "release",
+    });
+    expect(edit?.changes?.[modelUri]?.[0]?.newText).toBe("release");
+
+    const controllerUri = pathToFileURL(`${FIXTURE_ROOT}/app/Http/Controllers/PostController.php`).href;
+    // line 16 (0-based): "        $post->publish();"
+    expect(edit?.changes?.[controllerUri]).toEqual([
+      { range: { start: { line: 16, character: 15 }, end: { line: 16, character: 22 } }, newText: "release" },
+    ]);
+  });
+
+  it("Fase 9.5: renames every occurrence of a variable within its enclosing function, not a same-named variable in another function", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///a.php";
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\nfunction f() {\n  $x = 1;\n  echo $x;\n  $y = $x + 1;\n}\nfunction g() {\n  $x = 2;\n  echo $x;\n}\n",
+      ),
+    );
+
+    // line 2 (0-based): "  $x = 1;" inside f()
+    const prepare = createPrepareRenameHandler(index)({ textDocument: { uri }, position: { line: 2, character: 3 } });
+    expect(prepare?.placeholder).toBe("x");
+
+    const edit = createRenameHandler(index)({ textDocument: { uri }, position: { line: 2, character: 3 }, newName: "count" });
+    const edits = edit?.changes?.[uri] ?? [];
+
+    expect(edits).toHaveLength(3); // f()'s assignment, echo, and the $x on the right of "$y = $x + 1"
+    expect(edits.every((e) => e.newText === "count")).toBe(true);
+    expect(edits.every((e) => e.range.start.line <= 4)).toBe(true); // never touches g()'s own $x (lines 7-8)
+  });
+
+  it("Fase 9.5: renames a variable starting from a read, not just its first assignment", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///a.php";
+    index.indexDocument(parseDocument(uri, "<?php\nfunction f() {\n  $x = 1;\n  echo $x;\n}\n"));
+
+    // line 3 (0-based): "  echo $x;" — cursor on the read, not the assignment
+    const edit = createRenameHandler(index)({ textDocument: { uri }, position: { line: 3, character: 8 }, newName: "count" });
+    expect(edit?.changes?.[uri]).toHaveLength(2);
+  });
+
+  it("Fase 9.5: at the top level (no enclosing function), a variable rename spans the whole file", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///a.php";
+    index.indexDocument(parseDocument(uri, "<?php\n$x = 1;\necho $x;\n"));
+
+    const edit = createRenameHandler(index)({ textDocument: { uri }, position: { line: 1, character: 1 }, newName: "count" });
+    expect(edit?.changes?.[uri]).toHaveLength(2);
   });
 });

@@ -118,6 +118,27 @@ export interface ImportEntry {
 }
 
 /**
+ * Fase 9.3: one call/`new` expression — enough to answer "which call is the
+ * cursor inside, and at which argument" for signature help. `range` is the
+ * whole call/`new` expression's own span (not just the argument list) —
+ * nested calls (`foo(bar($x))`) naturally produce nested ranges, so
+ * "innermost call containing the cursor" is just "the containing entry with
+ * the smallest range", no extra bookkeeping needed.
+ */
+export interface CallSiteEntry {
+  range: Range;
+  argumentRanges: Range[];
+  /** The function/method/class name being called (bare, not yet FQN-resolved). */
+  calleeName: string;
+  kind: "call" | "static-call" | "method-call" | "new";
+  containerClassName?: string;
+  /** For `kind: "method-call"` — the receiver's bare variable name, when it's a plain `$variable` (same restriction as `ReferenceEntry.receiverVariableName`). */
+  receiverVariableName?: string;
+  /** For `kind: "static-call"` — the bare name on the left of `::` (a class name, or `self`/`static`/`parent`). */
+  receiverClassName?: string;
+}
+
+/**
  * Fase 3.8: the syntactic shape of an assignment's right-hand side — just
  * enough to resolve it into a `PhpType` *later*, once a `SymbolIndex` +
  * `CrossFileIndex` exist (walk.ts itself only ever sees one file in isolation).
@@ -147,6 +168,7 @@ export interface WalkResult {
   namespace?: string;
   imports: ImportEntry[];
   assignments: AssignmentEntry[];
+  callSites: CallSiteEntry[];
 }
 
 // php-parser's own types.d.ts is imprecise for some fields (e.g. Class.extends
@@ -200,6 +222,11 @@ function bareNamesOf(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter(isNode).map(nodeName).filter((name): name is string => Boolean(name))
     : [];
+}
+
+/** Every item's own name-node in a list (an `implements`/interface `extends`/`use Trait, Trait2;` clause) already carries its own `.loc` — same shape as a class's single `extends`, just plural. */
+function nameListNodes(value: unknown): AnyNode[] {
+  return Array.isArray(value) ? value.filter(isNode) : [];
 }
 
 function parameterSignature(param: unknown): string {
@@ -268,6 +295,7 @@ function functionSignature(name: string, node: AnyNode, kind: "function" | "meth
 export function walk(program: Program): WalkResult {
   const symbols: IndexedSymbol[] = [];
   const references: ReferenceEntry[] = [];
+  const callSites: CallSiteEntry[] = [];
   const imports: ImportEntry[] = [];
   const assignments: AssignmentEntry[] = [];
   let namespace: string | undefined;
@@ -386,6 +414,14 @@ export function walk(program: Program): WalkResult {
       const extName = nodeName(ext);
       if (extName) references.push({ name: extName, range: toRange(ext.loc), kind: "name", containerClassName: currentClassName });
     }
+    // Fase 9.6: each `implements` item already has its own `.loc` — a navigable
+    // reference here (same "name" kind as `extends` above) is what lets
+    // find-references/rename reach a class's `implements Foo` clause, not just
+    // its `extends`.
+    for (const item of nameListNodes(node.implements)) {
+      const name = nodeName(item);
+      if (name && item.loc) references.push({ name, range: toRange(item.loc), kind: "name", containerClassName: currentClassName });
+    }
     visitClassLikeBody(classSymbol, node.body, info?.name);
   }
 
@@ -413,10 +449,25 @@ export function walk(program: Program): WalkResult {
       };
       symbols.push(classSymbol);
     }
+    // Fase 9.6: same treatment as a class's `implements` above — interface
+    // `extends`/enum `implements` items are their own name-nodes with a `.loc`.
+    for (const item of [...nameListNodes(node.extends), ...nameListNodes(node.implements)]) {
+      const name = nodeName(item);
+      if (name && item.loc) references.push({ name, range: toRange(item.loc), kind: "name", containerClassName: currentClassName });
+    }
     visitClassLikeBody(classSymbol, node.body, info?.name);
   }
 
   function visitTraitUse(node: AnyNode): void {
+    // Fase 9.6: each `use Trait1, Trait2;` item is its own name-node with a
+    // `.loc` — a navigable reference, same as `implements`/`extends` above.
+    // Pushed regardless of `traitCollector` (which only matters for the
+    // separate `traitNames`/alias/exclusion bookkeeping hierarchy.ts reads).
+    for (const item of nameListNodes(node.traits)) {
+      const name = nodeName(item);
+      if (name && item.loc) references.push({ name, range: toRange(item.loc), kind: "name", containerClassName: currentClassName });
+    }
+
     if (!traitCollector) return;
     traitCollector.names.push(...bareNamesOf(node.traits));
 
@@ -543,6 +594,21 @@ export function walk(program: Program): WalkResult {
     return undefined;
   }
 
+  /** Fase 9.3: each argument expression's own range, in source order — used by signature help to compute which parameter index the cursor is at. */
+  function argumentRangesOf(args: unknown): Range[] {
+    return Array.isArray(args) ? args.filter(isNode).filter((arg) => arg.loc).map((arg) => toRange(arg.loc!)) : [];
+  }
+
+  /** The bare name on the left of a `::` (`Foo::bar()`) — a class name, or `self`/`static`/`parent`, which resolve the same way any other keyword reference does (Fase 3.2). */
+  function bareReceiverClassName(node: unknown): string | undefined {
+    if (!isNode(node)) return undefined;
+    if (node.kind === "name") return nodeName(node);
+    if (node.kind === "selfreference") return "self";
+    if (node.kind === "staticreference") return "static";
+    if (node.kind === "parentreference") return "parent";
+    return undefined;
+  }
+
   // `['title' => $t, 'body' => $b]` → ["title", "body"]; `compact('title', 'body')` →
   // ["title", "body"]; `undefined` for anything else (unkeyed/mixed-key arrays, other calls, ...).
   function extractDataKeys(node: unknown): string[] | undefined {
@@ -610,20 +676,59 @@ export function walk(program: Program): WalkResult {
     });
   }
 
+  // Fase 9.3: the call site itself (range/arguments), regardless of callee
+  // shape — pushed alongside whatever `ReferenceEntry` the shape already
+  // produces, never replacing it.
+  function pushCallSite(node: AnyNode, kind: CallSiteEntry["kind"], calleeName: string | undefined, extra?: Partial<CallSiteEntry>): void {
+    if (!calleeName || !node.loc) return;
+    callSites.push({
+      range: toRange(node.loc),
+      argumentRanges: argumentRangesOf(node.arguments),
+      calleeName,
+      kind,
+      containerClassName: currentClassName,
+      ...extra,
+    });
+  }
+
   function visitCall(node: AnyNode, containerName: string | undefined): void {
     const callee = node.what;
     if (isNode(callee) && callee.kind === "name" && callee.loc) {
       // plain call (`bar(5)`): the callee IS the name, record it directly as "call".
       const name = nodeName(callee);
       if (name) references.push({ name, range: toRange(callee.loc), kind: "call", containerClassName: currentClassName });
+      pushCallSite(node, "call", name);
     } else {
-      if (isNode(callee) && callee.kind === "propertylookup") visitMethodCall(callee);
+      if (isNode(callee) && callee.kind === "propertylookup") {
+        visitMethodCall(callee);
+        const offset = callee.offset;
+        const receiver = callee.what;
+        pushCallSite(node, "method-call", isNode(offset) ? nodeName(offset) : undefined, {
+          receiverVariableName: isNode(receiver) && receiver.kind === "variable" && typeof receiver.name === "string" ? receiver.name : undefined,
+        });
+      } else if (isNode(callee) && callee.kind === "staticlookup") {
+        pushCallSite(node, "static-call", isNode(callee.offset) ? nodeName(callee.offset) : undefined, {
+          receiverClassName: bareReceiverClassName(callee.what),
+        });
+      }
       // static call (`Post::find(1)`) or other calleee shape: descend generically so the
       // "name" case below picks up the class name nested inside (e.g. a staticlookup's `.what`).
       visitNode(callee, containerName);
     }
     const shortName = calleeShortName(callee);
     if (shortName) captureStringArguments(shortName, node.arguments);
+    visitChildren(node.arguments, containerName);
+  }
+
+  // `new Foo(1, 2)` — descends generically for the class-name reference (same
+  // as before this call site was tracked at all: `new`'s `.what` is usually a
+  // "name" node, occasionally `self`/`static`/a dynamic `$expr`) and captures
+  // a call site only when the callee resolves to a bare name (a dynamic
+  // `new $class()` has no `calleeName`, so `pushCallSite` is a no-op for it).
+  function visitNew(node: AnyNode, containerName: string | undefined): void {
+    const classNameNode = node.what;
+    visitNode(classNameNode, containerName);
+    pushCallSite(node, "new", bareReceiverClassName(classNameNode));
     visitChildren(node.arguments, containerName);
   }
 
@@ -826,6 +931,9 @@ export function walk(program: Program): WalkResult {
       case "call":
         visitCall(node, containerName);
         return;
+      case "new":
+        visitNew(node, containerName);
+        return;
       case "variable":
         visitVariable(node);
         return;
@@ -847,5 +955,5 @@ export function walk(program: Program): WalkResult {
   }
 
   visitNode(program, undefined);
-  return { symbols, references, namespace, imports, assignments };
+  return { symbols, references, namespace, imports, assignments, callSites };
 }

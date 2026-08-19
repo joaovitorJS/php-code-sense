@@ -14,6 +14,7 @@ class PostController
     public function findAndReturn(int $id)
     {
         $post = Post::find($id);
+        $post->publish();
         return $post;
     }
 }

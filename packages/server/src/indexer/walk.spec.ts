@@ -628,4 +628,121 @@ describe("walk", () => {
     expect(references.some((r) => r.kind === "name" && r.name === "Post")).toBe(true);
     expect(references.some((r) => r.kind === "method-call" && r.name === "save" && r.receiverVariableName === "post")).toBe(true);
   });
+
+  it("Fase 9.6: captures each name in a class's `implements` clause as its own navigable reference", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass Post implements Sluggable, Searchable {}\n");
+    const { references } = walk(ast);
+
+    const names = references.filter((r) => r.kind === "name").map((r) => r.name);
+    expect(names).toContain("Sluggable");
+    expect(names).toContain("Searchable");
+  });
+
+  it("Fase 9.6: captures each name in an interface's `extends` clause as its own navigable reference", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\ninterface Post extends Sluggable, Searchable {}\n");
+    const { references } = walk(ast);
+
+    const names = references.filter((r) => r.kind === "name").map((r) => r.name);
+    expect(names).toContain("Sluggable");
+    expect(names).toContain("Searchable");
+  });
+
+  it("Fase 9.6: captures each name in an enum's `implements` clause as its own navigable reference", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nenum Status implements HasLabel {}\n");
+    const { references } = walk(ast);
+
+    expect(references.some((r) => r.kind === "name" && r.name === "HasLabel")).toBe(true);
+  });
+
+  it("Fase 9.6: captures each trait in a `use Trait1, Trait2;` clause as its own navigable reference", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass Post {\n    use Loggable, Sortable;\n}\n");
+    const { references } = walk(ast);
+
+    const names = references.filter((r) => r.kind === "name").map((r) => r.name);
+    expect(names).toContain("Loggable");
+    expect(names).toContain("Sortable");
+  });
+
+  it("Fase 9.6: `implementsNames`/`extendsNames`/`traitNames` bookkeeping stays plain string[], unaffected by the new references", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass Post implements Sluggable {\n    use Loggable;\n}\n");
+    const { symbols } = walk(ast);
+
+    const post = symbols.find((s) => s.name === "Post");
+    expect(post?.implementsNames).toEqual(["Sluggable"]);
+    expect(post?.traitNames).toEqual(["Loggable"]);
+  });
+
+  describe("Fase 9.3: call sites (for signature help)", () => {
+    it("captures a plain function call as a callSite, with each argument's own range", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nfoo(1, 2);\n");
+      const { callSites } = walk(ast);
+
+      expect(callSites).toHaveLength(1);
+      expect(callSites[0]).toMatchObject({ kind: "call", calleeName: "foo" });
+      expect(callSites[0]?.argumentRanges).toHaveLength(2);
+    });
+
+    it("captures a method call, tagging the receiver's plain variable name", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\n$post->save(1);\n");
+      const { callSites } = walk(ast);
+
+      const site = callSites.find((c) => c.kind === "method-call");
+      expect(site).toMatchObject({ calleeName: "save", receiverVariableName: "post" });
+      expect(site?.argumentRanges).toHaveLength(1);
+    });
+
+    it("captures a method call on $this too", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nclass C {\n  public function f() {\n    $this->save();\n  }\n}\n");
+      const { callSites } = walk(ast);
+
+      const site = callSites.find((c) => c.kind === "method-call");
+      expect(site).toMatchObject({ calleeName: "save", receiverVariableName: "this", containerClassName: "C" });
+    });
+
+    it("captures a static call, tagging the receiver class's bare name", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nPost::find(1);\n");
+      const { callSites } = walk(ast);
+
+      const site = callSites.find((c) => c.kind === "static-call");
+      expect(site).toMatchObject({ calleeName: "find", receiverClassName: "Post" });
+    });
+
+    it("captures a static call via self/static/parent the same way", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nclass C extends B {\n  public function f() {\n    self::make();\n    static::make();\n    parent::make();\n  }\n}\n");
+      const { callSites } = walk(ast);
+
+      const names = callSites.filter((c) => c.kind === "static-call").map((c) => c.receiverClassName);
+      expect(names).toEqual(["self", "static", "parent"]);
+    });
+
+    it("captures a `new` expression as its own call site", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nnew Post(1, 2);\n");
+      const { callSites } = walk(ast);
+
+      const site = callSites.find((c) => c.kind === "new");
+      expect(site).toMatchObject({ calleeName: "Post" });
+      expect(site?.argumentRanges).toHaveLength(2);
+      // `new Post(1, 2)` still captures "Post" as a plain navigable class reference too.
+      expect(walk(ast).references.some((r) => r.kind === "name" && r.name === "Post")).toBe(true);
+    });
+
+    it("a `new` expression with a dynamic class name produces no call site (no calleeName to resolve)", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\n$class = 'Post';\nnew $class();\n");
+      const { callSites } = walk(ast);
+
+      expect(callSites.some((c) => c.kind === "new")).toBe(false);
+    });
+
+    it("nested calls produce nested ranges — the inner call's range sits fully inside the outer's", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nfoo(bar(1));\n");
+      const { callSites } = walk(ast);
+
+      const outer = callSites.find((c) => c.calleeName === "foo");
+      const inner = callSites.find((c) => c.calleeName === "bar");
+      expect(outer).toBeDefined();
+      expect(inner).toBeDefined();
+      expect(inner!.range.start.character).toBeGreaterThan(outer!.range.start.character);
+      expect(inner!.range.end.character).toBeLessThan(outer!.range.end.character);
+    });
+  });
 });

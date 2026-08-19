@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FileIndex } from "../indexer/symbolIndex";
 import { CACHE_FORMAT_VERSION, type CacheEntry, computeFileHash, isCacheEntryFresh, loadCache, saveCache } from "./diskCache";
 
-const EMPTY_FILE_INDEX: FileIndex = { uri: "file:///a.php", symbols: [], references: [], errors: [], imports: [], assignments: [] };
+const EMPTY_FILE_INDEX: FileIndex = { uri: "file:///a.php", symbols: [], references: [], errors: [], imports: [], assignments: [], callSites: [] };
 
 function entry(overrides: Partial<CacheEntry> = {}): CacheEntry {
   return { size: 10, mtimeMs: 1000, hash: "abc", fileIndex: EMPTY_FILE_INDEX, ...overrides };

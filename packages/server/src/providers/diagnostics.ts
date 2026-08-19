@@ -3,7 +3,7 @@ import { DiagnosticSeverity, type Diagnostic, type Range } from "vscode-language
 import { findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
 import { getAllMembers } from "../types/hierarchy";
-import { inferVariableTypeAtPosition } from "../types/propagation";
+import { receiverClassFqn } from "../types/propagation";
 
 const SOURCE = "php-code-sense";
 
@@ -86,24 +86,6 @@ function functionExists(symbolIndex: SymbolIndex, fileIndex: FileIndex, name: st
 
 function hasMagicMemberAccess(members: ReturnType<typeof getAllMembers>): boolean {
   return members.some((member) => member.symbol.kind === "method" && ["__call", "__get", "__set"].includes(member.symbol.name));
-}
-
-// `$this` is never *assigned* (`inferVariableTypeAtPosition` only tracks
-// assignments), so it needs its own resolution: it's always the enclosing
-// class itself, exactly what `self` already means via `resolveReferenceFqn`.
-function receiverClassFqn(
-  symbolIndex: SymbolIndex,
-  crossFileIndex: CrossFileIndex,
-  fileIndex: FileIndex,
-  variableName: string,
-  position: { line: number; character: number },
-  containerClassName: string | undefined,
-): string | undefined {
-  if (variableName === "this") {
-    return containerClassName ? resolveReferenceFqn(fileIndex, "self", containerClassName) : undefined;
-  }
-  const type = inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, variableName, position, containerClassName);
-  return type?.kind === "class" ? type.name : undefined;
 }
 
 function isVirtualMethod(

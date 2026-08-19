@@ -1,6 +1,6 @@
 import type { Position } from "vscode-languageserver/node";
 import type { AssignmentSource } from "../indexer/walk";
-import type { CrossFileIndex } from "../indexer/crossFileIndex";
+import { resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
 import { findMethodReturnType, findPropertyType, inferFunctionCallType, inferNewExpressionType, inferStaticMethodCallType } from "./inference";
 import type { PhpType } from "./phpType";
@@ -87,4 +87,26 @@ export function inferVariableTypeAtPosition(
     latest.range.start,
     depth,
   );
+}
+
+/**
+ * Fase 7.2 (moved here in Fase 9.4 so `rename.ts`'s method rename can reuse
+ * it too, not just `diagnostics.ts`): the class FQN a method-call's receiver
+ * resolves to, if any. `$this` is never actually *assigned* (`inferVariableTypeAtPosition`
+ * only tracks assignments), so it needs its own resolution: it's always the
+ * enclosing class itself, exactly what `self` already means via `resolveReferenceFqn`.
+ */
+export function receiverClassFqn(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fileIndex: FileIndex,
+  variableName: string,
+  position: Position,
+  containerClassName: string | undefined,
+): string | undefined {
+  if (variableName === "this") {
+    return containerClassName ? resolveReferenceFqn(fileIndex, "self", containerClassName) : undefined;
+  }
+  const type = inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, variableName, position, containerClassName);
+  return type?.kind === "class" ? type.name : undefined;
 }

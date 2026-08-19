@@ -501,30 +501,64 @@ em dobro. Corrigido movendo o auto-start pra um arquivo próprio
 
 ### Fase 9 — Core PHP avançado
 
-- [ ] Workspace symbol search (`Ctrl+T`/`Cmd+T`) — buscar classe/método/função
+- [x] Workspace symbol search (`Ctrl+T`/`Cmd+T`) — buscar classe/método/função
       por nome em todo o projeto, não só navegar a partir de um uso
-- [ ] Signature help — dica de parâmetros ao digitar uma chamada
-- [ ] Document symbols / outline — árvore de símbolos do arquivo (breadcrumbs,
+- [x] Signature help — dica de parâmetros ao digitar uma chamada
+- [x] Document symbols / outline — árvore de símbolos do arquivo (breadcrumbs,
       painel de outline do editor)
-- [ ] Rename estendido para métodos e funções (hoje só classes/interfaces/
+- [x] Rename estendido para métodos e funções (hoje só classes/interfaces/
       traits/enums, Fase 7.3) — precisa resolver call-site por tipo do receptor
-- [ ] Rename estendido para variáveis — precisa de escopo real por função
+- [x] Rename estendido para variáveis — precisa de escopo real por função
       (hoje "mesmo arquivo" seria arriscado demais pra confiar)
-- [ ] Find references cobrindo `implements`/`extends` de interface e
+- [x] Find references cobrindo `implements`/`extends` de interface e
       `use Trait;` (hoje só o `extends` de classe é referência navegável)
 
 **Marco:** a extensão passa a ter a mesma cobertura de navegação/refactoring
 que um LSP PHP maduro (Intelephense), não só o que Laravel precisa.
 
-**Nota de arquitetura / escopo:** `IndexedSymbol` já guarda `parameters`/
-`signature`/`range`/`nameRange` desde fases anteriores — workspace symbol e
-document symbols são essencialmente busca/formatação sobre dado que
-`SymbolIndex` já tem, sem indexação nova. Rename de método/função e
-find-references completo reaproveitam o type engine já existente
-(`crossFileIndex.ts`, `types/inference.ts`) — o trabalho real é cobrir cada
-call-site com segurança suficiente pra não gerar um rename/referência errada
-(mesmo cuidado conservador da Fase 7.2/7.3: um rename que não acontece é bem
-mais barato que um rename errado).
+**Nota de arquitetura / escopo:** `IndexedSymbol` já guardava `parameters`/
+`signature`/`range`/`nameRange` desde fases anteriores — workspace symbol
+(`providers/workspaceSymbol.ts`) e document symbols (`providers/documentSymbol.ts`)
+são essencialmente busca/formatação sobre dado que `SymbolIndex` já tinha, sem
+indexação nova (cap de 500 resultados no workspace symbol — o protocolo não
+pagina). Signature help (`providers/signatureHelp.ts`) precisou de uma peça de
+dado nova em `walk.ts`: `CallSiteEntry` — range da chamada inteira + de cada
+argumento, capturado pra `call`/`method-call`/`static-call`/`new` — "chamada
+mais interna sob o cursor" é só "a entry com o menor range que contém a
+posição", já que chamadas aninhadas produzem ranges aninhados naturalmente.
+
+Rename de método/função (`providers/rename.ts`) reaproveita o type engine já
+existente — `getAllMembers` (`types/hierarchy.ts`) já devolvia `declaringFqn`
+por membro, o que permite comparar *identidade* da declaração (não só nome
+igual) antes de tocar um call-site: dois métodos `save()` de classes
+não-relacionadas nunca se confundem, e uma sobrescrita em subclasse não é
+arrastada junto (só o método exato sob o cursor, e os call-sites que resolvem
+pra ele). `receiverClassFqn` foi movida de `diagnostics.ts` pra
+`types/propagation.ts` (exportada) pra ser reaproveitada aqui sem duplicação.
+Find-references completo (`implements`/`extends`/`use Trait`) foi puramente
+aditivo em `walk.ts`: os itens dessas listas já tinham range próprio no AST
+do php-parser, só não eram usados — viram `ReferenceEntry` no mesmo padrão do
+`extends` de classe, sem tocar `implementsNames`/`extendsNames`/`traitNames`
+(que continuam `string[]` puro pro `hierarchy.ts`).
+
+Rename de variáveis usa escopo por função/método (`findEnclosingFunctionSymbol`,
+`symbolIndex.ts`) — mesma filosofia conservadora do resto do rename (Fase
+7.2/7.3): um rename que não acontece é bem mais barato que um rename errado.
+**Gap conhecido, documentado e não resolvido nesta fase:** PHP closures/arrow
+functions não ganham fronteira de escopo própria no walker — um parâmetro de
+closure com o mesmo nome de uma variável externa (`array_map(fn($item) => ...)`
+dentro de um método que também tem `$item`) seria incorretamente incluído no
+rename, já que nada distingue a fronteira léxica da closure hoje. Rastreamento
+de escopo léxico de verdade (closures como sub-escopo, `use()` explícito)
+fica pra depois.
+
+Também corrigido nesta fase, por afetar diretamente a robustez do rename:
+descoberto e revertido, no meio do trabalho, um arquivo de fixture
+(`CommentController.php`) com uma edição não commitada de uma sessão manual
+de teste anterior (renomeando `Post` → `Article` de verdade em disco) que
+quebrava um teste de find-references já existente — `fixtures/` nunca deve
+carregar esse tipo de resíduo (regra do CLAUDE.md), então foi revertido pro
+estado commitado.
 
 ### Fase 10 — Laravel avançado
 

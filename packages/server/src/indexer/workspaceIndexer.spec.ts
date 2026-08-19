@@ -46,7 +46,7 @@ function fakeFileIndex(uri: string): FileIndex {
   // Deliberately distinguishable from anything a real parse would produce —
   // its presence in the final index is the proof a cache entry was trusted
   // instead of being silently re-parsed underneath the test.
-  return { uri, symbols: [], references: [], errors: [], imports: [], assignments: [], namespace: "__from_cache__" };
+  return { uri, symbols: [], references: [], errors: [], imports: [], assignments: [], callSites: [], namespace: "__from_cache__" };
 }
 
 describe("indexWorkspaceInBackground", () => {

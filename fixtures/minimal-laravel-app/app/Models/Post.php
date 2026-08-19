@@ -17,4 +17,8 @@ class Post extends Model
         'title',
         'body',
     ];
+
+    public function publish(): void
+    {
+    }
 }

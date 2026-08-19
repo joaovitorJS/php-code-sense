@@ -1,7 +1,7 @@
 import type { Program } from "php-parser";
 import type { Position, Range } from "vscode-languageserver/node";
 import type { ParsedDocument } from "../parser/parseDocument";
-import { walk, type AssignmentEntry, type ImportEntry, type IndexedSymbol, type ReferenceEntry, type SymbolKind } from "./walk";
+import { walk, type AssignmentEntry, type CallSiteEntry, type ImportEntry, type IndexedSymbol, type ReferenceEntry, type SymbolKind } from "./walk";
 
 export interface FileIndex {
   uri: string;
@@ -11,6 +11,7 @@ export interface FileIndex {
   namespace?: string;
   imports: ImportEntry[];
   assignments: AssignmentEntry[];
+  callSites: CallSiteEntry[];
 }
 
 /** What's under the cursor: a name to resolve, whether it came from a reference or a declaration itself. */
@@ -24,7 +25,8 @@ export interface PositionHit {
   callArgumentIndex?: number;
 }
 
-function isPositionInRange(position: Position, range: Range): boolean {
+/** Exported (Fase 9.4/9.5) so `rename.ts` can do its own position-to-symbol/reference lookups directly — `findSymbolAtPosition`'s `PositionHit` strips fields (`kind`, `containerName`, `receiverVariableName`) that rename needs to distinguish a classlike/function/method/variable target. */
+export function isPositionInRange(position: Position, range: Range): boolean {
   if (position.line < range.start.line || position.line > range.end.line) return false;
   if (position.line === range.start.line && position.character < range.start.character) return false;
   if (position.line === range.end.line && position.character > range.end.character) return false;
@@ -40,7 +42,7 @@ export class SymbolIndex {
   private readonly files = new Map<string, FileIndex>();
 
   indexDocument(parsed: ParsedDocument): FileIndex {
-    const { symbols, references, namespace, imports, assignments } = walk(parsed.ast);
+    const { symbols, references, namespace, imports, assignments, callSites } = walk(parsed.ast);
     const fileIndex: FileIndex = {
       uri: parsed.uri,
       symbols,
@@ -49,6 +51,7 @@ export class SymbolIndex {
       namespace,
       imports,
       assignments,
+      callSites,
     };
     this.files.set(parsed.uri, fileIndex);
     return fileIndex;
@@ -135,6 +138,15 @@ export class SymbolIndex {
     if (!file) return undefined;
     return file.symbols.find((symbol) => CLASSLIKE_KINDS.includes(symbol.kind) && isPositionInRange(position, symbol.range))
       ?.name;
+  }
+
+  /** The function/method whose own body range contains `position`, if any (Fase 9.5) — the variable-rename scope boundary: two same-named variables are only "the same variable" when they fall inside the same enclosing function/method's range. */
+  findEnclosingFunctionSymbol(uri: string, position: Position): IndexedSymbol | undefined {
+    const file = this.files.get(uri);
+    if (!file) return undefined;
+    return file.symbols.find(
+      (symbol) => (symbol.kind === "function" || symbol.kind === "method") && isPositionInRange(position, symbol.range),
+    );
   }
 }
 

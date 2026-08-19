@@ -1,73 +1,229 @@
-import type { PrepareRenameParams, Range, RenameParams, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
-import { classNameOf, findIndexedDeclarationUri, resolveReferenceFqn } from "../indexer/crossFileIndex";
-import type { SymbolIndex } from "../indexer/symbolIndex";
-import type { SymbolKind } from "../indexer/walk";
+import type { Position, PrepareRenameParams, Range, RenameParams, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
+import { classNameOf, findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
+import { fqnOf } from "../indexer/nameResolution";
+import { isPositionInRange, type FileIndex, type SymbolIndex } from "../indexer/symbolIndex";
+import type { IndexedSymbol, SymbolKind } from "../indexer/walk";
+import { getAllMembers } from "../types/hierarchy";
+import { receiverClassFqn } from "../types/propagation";
 
 const CLASSLIKE_KINDS: SymbolKind[] = ["class", "interface", "trait", "enum"];
 
-/**
- * Fase 7.3: workspace-wide, safe rename — reuses the exact same FQN-based
- * cross-file matching `references.ts` (Fase 2.6) already proved out, just
- * turning each matching location into a `TextEdit` instead of a `Location`.
- *
- * Deliberately scoped to classes/interfaces/traits/enums only: a function or
- * method rename would need call-site resolution across every possible
- * receiver type, and a variable rename would need real per-function scope
- * tracking (not just "same file") to avoid touching an unrelated variable
- * that happens to share a name — neither exists today. `findIndexedDeclarationUri`
- * only ever matches a classlike symbol, so anything else naturally reports as
- * "not renameable" here rather than attempting an unsafe partial rename.
- */
-function renameableFqn(index: SymbolIndex, uri: string, position: { line: number; character: number }): string | undefined {
-  const hit = index.findSymbolAtPosition(uri, position);
-  if (!hit || hit.callFunctionName) return undefined;
+type RenameTarget =
+  | { kind: "classlike"; fqn: string }
+  | { kind: "function"; fqn: string }
+  | { kind: "method"; declaringFqn: string; methodName: string }
+  | { kind: "variable"; uri: string; scopeRange?: Range; variableName: string };
 
+interface RenameHit {
+  target: RenameTarget;
+  range: Range;
+  placeholder: string;
+}
+
+function declaringFqnOf(fileIndex: FileIndex, symbol: IndexedSymbol): string {
+  return fqnOf(symbol.namespace ?? fileIndex.namespace, symbol.containerName!);
+}
+
+/**
+ * Fase 7.3 (classlike) + Fase 9.4 (function/method): resolves what's
+ * renameable at a position — from either its declaration or a usage/call-site
+ * — and the exact range/placeholder text to report back to the editor.
+ *
+ * Looks at `fileIndex.symbols`/`fileIndex.references` directly rather than
+ * going through `SymbolIndex.findSymbolAtPosition`: that method's `PositionHit`
+ * strips `kind`/`containerName`/`receiverVariableName`, which is fine for
+ * hover/definition (they only ever need a name to resolve) but not enough
+ * here — telling a method-call apart from a plain name reference, or finding
+ * a method declaration's owning class, needs the raw `ReferenceEntry`/
+ * `IndexedSymbol` fields.
+ *
+ * Deliberately conservative beyond classes/interfaces/traits/enums/functions/
+ * methods: a property/constant/variable declaration, or any reference this
+ * function can't confidently identify, reports "not renameable" rather than
+ * attempting a risky partial rename — same philosophy as the diagnostics
+ * pass (Fase 7.2) and the method-rename identity check below.
+ */
+function resolveRenameHit(
+  index: SymbolIndex,
+  crossFileIndex: CrossFileIndex | undefined,
+  uri: string,
+  position: Position,
+): RenameHit | undefined {
   const fileIndex = index.getFileIndex(uri);
   if (!fileIndex) return undefined;
 
-  const fqn = resolveReferenceFqn(fileIndex, hit.name, hit.containerClassName);
-  return findIndexedDeclarationUri(index, fqn) ? fqn : undefined;
+  const declSymbol = fileIndex.symbols.find((symbol) => isPositionInRange(position, symbol.nameRange));
+  if (declSymbol) {
+    if (CLASSLIKE_KINDS.includes(declSymbol.kind)) {
+      const fqn = fqnOf(declSymbol.namespace ?? fileIndex.namespace, declSymbol.name);
+      return { target: { kind: "classlike", fqn }, range: declSymbol.nameRange, placeholder: declSymbol.name };
+    }
+    if (declSymbol.kind === "function") {
+      const fqn = fqnOf(declSymbol.namespace ?? fileIndex.namespace, declSymbol.name);
+      return { target: { kind: "function", fqn }, range: declSymbol.nameRange, placeholder: declSymbol.name };
+    }
+    if (declSymbol.kind === "method" && declSymbol.containerName) {
+      const target: RenameTarget = { kind: "method", declaringFqn: declaringFqnOf(fileIndex, declSymbol), methodName: declSymbol.name };
+      return { target, range: declSymbol.nameRange, placeholder: declSymbol.name };
+    }
+    return undefined; // property/constant/variable declarations: not renameable yet
+  }
+
+  const reference = fileIndex.references.find((ref) => isPositionInRange(position, ref.range));
+  if (!reference || reference.callFunctionName) return undefined;
+
+  if (reference.kind === "name" || reference.kind === "use-import") {
+    const fqn = resolveReferenceFqn(fileIndex, reference.name, reference.containerClassName);
+    if (!findIndexedDeclarationUri(index, fqn)) return undefined;
+    return { target: { kind: "classlike", fqn }, range: reference.range, placeholder: reference.name };
+  }
+
+  if (reference.kind === "call") {
+    const fqn = resolveReferenceFqn(fileIndex, reference.name, reference.containerClassName);
+    if (findSymbolByFqn(index, fqn)?.symbol.kind !== "function") return undefined;
+    return { target: { kind: "function", fqn }, range: reference.range, placeholder: reference.name };
+  }
+
+  if (reference.kind === "method-call" && reference.receiverVariableName && crossFileIndex) {
+    const receiverFqn = receiverClassFqn(
+      index,
+      crossFileIndex,
+      fileIndex,
+      reference.receiverVariableName,
+      reference.range.start,
+      reference.containerClassName,
+    );
+    if (!receiverFqn) return undefined;
+
+    const member = getAllMembers(index, crossFileIndex, receiverFqn).find(
+      (candidate) => candidate.symbol.kind === "method" && candidate.symbol.name === reference.name,
+    );
+    if (!member) return undefined;
+    return {
+      target: { kind: "method", declaringFqn: member.declaringFqn, methodName: reference.name },
+      range: reference.range,
+      placeholder: reference.name,
+    };
+  }
+
+  if (reference.kind === "variable") {
+    const scopeRange = index.findEnclosingFunctionSymbol(uri, position)?.range;
+    return {
+      target: { kind: "variable", uri, scopeRange, variableName: reference.name },
+      range: reference.range,
+      placeholder: reference.name,
+    };
+  }
+
+  return undefined;
 }
 
-export function createPrepareRenameHandler(index: SymbolIndex) {
+export function createPrepareRenameHandler(index: SymbolIndex, crossFileIndex?: CrossFileIndex) {
   return (params: PrepareRenameParams): { range: Range; placeholder: string } | undefined => {
-    const uri = params.textDocument.uri;
-    if (!renameableFqn(index, uri, params.position)) return undefined;
-
-    const hit = index.findSymbolAtPosition(uri, params.position);
-    return hit ? { range: hit.range, placeholder: hit.name } : undefined;
+    const hit = resolveRenameHit(index, crossFileIndex, params.textDocument.uri, params.position);
+    return hit ? { range: hit.range, placeholder: hit.placeholder } : undefined;
   };
 }
 
-export function createRenameHandler(index: SymbolIndex) {
+export function createRenameHandler(index: SymbolIndex, crossFileIndex?: CrossFileIndex) {
   return (params: RenameParams): WorkspaceEdit | undefined => {
-    const uri = params.textDocument.uri;
-    const fqn = renameableFqn(index, uri, params.position);
-    if (!fqn) return undefined;
+    const hit = resolveRenameHit(index, crossFileIndex, params.textDocument.uri, params.position);
+    if (!hit) return undefined;
 
     const changes: Record<string, TextEdit[]> = {};
     const addEdit = (editUri: string, range: Range): void => {
       (changes[editUri] ??= []).push({ range, newText: params.newName });
     };
 
-    for (const candidate of index.allFileIndexes()) {
-      for (const reference of candidate.references) {
-        if (resolveReferenceFqn(candidate, reference.name, reference.containerClassName) === fqn) {
-          addEdit(candidate.uri, reference.range);
+    const { target } = hit;
+
+    if (target.kind === "classlike" || target.kind === "function") {
+      const matchKinds = target.kind === "classlike" ? (["name", "use-import"] as const) : (["call"] as const);
+      for (const candidate of index.allFileIndexes()) {
+        for (const reference of candidate.references) {
+          if (!(matchKinds as readonly string[]).includes(reference.kind)) continue;
+          if (resolveReferenceFqn(candidate, reference.name, reference.containerClassName) === target.fqn) {
+            addEdit(candidate.uri, reference.range);
+          }
         }
       }
+
+      if (target.kind === "classlike") {
+        const declarationUri = findIndexedDeclarationUri(index, target.fqn);
+        const className = declarationUri ? classNameOf(target.fqn) : undefined;
+        // Tried across every classlike kind, not just "class" — `target.fqn` could
+        // just as well name an interface/trait/enum.
+        const declaration =
+          declarationUri && className
+            ? CLASSLIKE_KINDS.map((kind) => index.findDeclaration(declarationUri, className, kind)).find(Boolean)
+            : undefined;
+        if (declarationUri && declaration) addEdit(declarationUri, declaration.nameRange);
+      } else {
+        const found = findSymbolByFqn(index, target.fqn);
+        if (found) addEdit(found.uri, found.symbol.nameRange);
+      }
+
+      return { changes };
     }
 
-    const declarationUri = findIndexedDeclarationUri(index, fqn);
-    const className = declarationUri ? classNameOf(fqn) : undefined;
-    // Tried across every classlike kind, not just "class" — `fqn` could just as
-    // well name an interface/trait/enum, and `findDeclaration` needs the right
-    // one to find its own declaration site (not just its usages).
-    const declaration =
-      declarationUri && className
-        ? CLASSLIKE_KINDS.map((kind) => index.findDeclaration(declarationUri, className, kind)).find(Boolean)
-        : undefined;
-    if (declarationUri && declaration) addEdit(declarationUri, declaration.nameRange);
+    // Fase 9.5: variables never cross files — every reference (read, write, or
+    // as a method-call's receiver, all captured as `kind: "variable"` — see
+    // `visitVariable`) with the same name, scoped to the same enclosing
+    // function/method (by range) as the one under the cursor, or to the whole
+    // file when there's no enclosing function (top-level script code).
+    //
+    // Known gap (documented, not solved here): PHP closures/arrow functions
+    // get no `IndexedSymbol`/range boundary of their own in the walker today
+    // — a closure's own same-named parameter (not `use`'d from the outer
+    // scope) would be incorrectly included in the rename, since nothing
+    // distinguishes its lexical boundary from the enclosing function's.
+    if (target.kind === "variable") {
+      const fileIndex = index.getFileIndex(target.uri);
+      if (fileIndex) {
+        for (const reference of fileIndex.references) {
+          if (reference.kind !== "variable" || reference.name !== target.variableName) continue;
+          if (target.scopeRange && !isPositionInRange(reference.range.start, target.scopeRange)) continue;
+          addEdit(target.uri, reference.range);
+        }
+      }
+      return { changes };
+    }
+
+    // target.kind === "method": every method-call reference across the workspace
+    // whose receiver resolves (directly, or via the class hierarchy — traits/
+    // extends/implements) to this *exact* declaration — not just any method
+    // sharing the same name — plus the declaration itself. An unresolvable
+    // receiver (a chained call, an untyped parameter) is skipped, not guessed
+    // at, same conservative stance as Fase 7.2's diagnostics. This deliberately
+    // does not follow an override into a subclass's own separate declaration —
+    // only the exact method under the cursor (and call-sites resolving to it)
+    // is renamed.
+    if (crossFileIndex) {
+      for (const candidate of index.allFileIndexes()) {
+        for (const reference of candidate.references) {
+          if (reference.kind !== "method-call" || reference.name !== target.methodName || !reference.receiverVariableName) continue;
+
+          const receiverFqn = receiverClassFqn(
+            index,
+            crossFileIndex,
+            candidate,
+            reference.receiverVariableName,
+            reference.range.start,
+            reference.containerClassName,
+          );
+          if (!receiverFqn) continue;
+
+          const member = getAllMembers(index, crossFileIndex, receiverFqn).find(
+            (m) => m.symbol.kind === "method" && m.symbol.name === target.methodName,
+          );
+          if (member?.declaringFqn === target.declaringFqn) addEdit(candidate.uri, reference.range);
+        }
+      }
+
+      const declarationUri = findIndexedDeclarationUri(index, target.declaringFqn);
+      const declaration = declarationUri ? index.findDeclaration(declarationUri, target.methodName, "method") : undefined;
+      if (declarationUri && declaration) addEdit(declarationUri, declaration.nameRange);
+    }
 
     return { changes };
   };

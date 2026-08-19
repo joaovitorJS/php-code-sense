@@ -25,6 +25,9 @@ import {
   createRenameHandler,
 } from "./providers/rename";
 import { createCodeActionHandler } from "./providers/codeActions";
+import { createWorkspaceSymbolHandler } from "./providers/workspaceSymbol";
+import { createDocumentSymbolHandler } from "./providers/documentSymbol";
+import { createSignatureHelpHandler } from "./providers/signatureHelp";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
@@ -86,6 +89,9 @@ export function startServer(): void {
         completionProvider: { triggerCharacters: ["\\", ">"] },
         renameProvider: { prepareProvider: true },
         codeActionProvider: true,
+        workspaceSymbolProvider: true,
+        documentSymbolProvider: true,
+        signatureHelpProvider: { triggerCharacters: ["(", ","] },
       },
     };
   });
@@ -268,10 +274,10 @@ export function startServer(): void {
     createReferencesHandler(symbolIndex)(params),
   );
   connection.onPrepareRename((params) =>
-    createPrepareRenameHandler(symbolIndex)(params),
+    createPrepareRenameHandler(symbolIndex, crossFileIndex)(params),
   );
   connection.onRenameRequest((params) =>
-    createRenameHandler(symbolIndex)(params),
+    createRenameHandler(symbolIndex, crossFileIndex)(params),
   );
   connection.onCodeAction((params) =>
     createCodeActionHandler(symbolIndex)(params),
@@ -286,6 +292,15 @@ export function startServer(): void {
       pluginContext,
     )(params);
   });
+  connection.onWorkspaceSymbol((params) =>
+    createWorkspaceSymbolHandler(symbolIndex)(params),
+  );
+  connection.onDocumentSymbol((params) =>
+    createDocumentSymbolHandler(symbolIndex)(params),
+  );
+  connection.onSignatureHelp((params) =>
+    createSignatureHelpHandler(symbolIndex, crossFileIndex)(params),
+  );
 
   documents.listen(connection);
   connection.listen();
