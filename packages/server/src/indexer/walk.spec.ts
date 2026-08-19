@@ -140,4 +140,347 @@ describe("walk", () => {
     const callRef = references.find((r) => r.name === "bar");
     expect(callRef?.kind).toBe("call");
   });
+
+  it("indexes an interface declaration", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\ninterface Shape {\n    public function area(): float;\n}\n");
+    const { symbols } = walk(ast);
+    const iface = symbols.find((s) => s.kind === "interface" && s.name === "Shape");
+    expect(iface?.signature).toBe("interface Shape");
+
+    const method = symbols.find((s) => s.kind === "method" && s.name === "area");
+    expect(method?.containerName).toBe("Shape");
+  });
+
+  it("indexes a trait declaration", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\ntrait Loggable {\n    public function log(): void {}\n}\n");
+    const { symbols } = walk(ast);
+    const trait = symbols.find((s) => s.kind === "trait" && s.name === "Loggable");
+    expect(trait?.signature).toBe("trait Loggable");
+  });
+
+  it("indexes an enum declaration and its cases as constants", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nenum Status: string {\n    case Active = 'active';\n    case Inactive = 'inactive';\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const status = symbols.find((s) => s.kind === "enum" && s.name === "Status");
+    expect(status?.signature).toBe("enum Status");
+
+    const active = symbols.find((s) => s.kind === "constant" && s.name === "Active");
+    expect(active?.containerName).toBe("Status");
+    const inactive = symbols.find((s) => s.kind === "constant" && s.name === "Inactive");
+    expect(inactive?.containerName).toBe("Status");
+  });
+
+  it("marks an abstract, final, or readonly class in its modifiers", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nabstract class Base {}\n");
+    const { symbols } = walk(ast);
+    const base = symbols.find((s) => s.kind === "class" && s.name === "Base");
+    expect(base?.modifiers).toEqual({ isAbstract: true });
+  });
+
+  it("captures visibility and staticness on a method", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n    protected static function run(): void {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const method = symbols.find((s) => s.kind === "method" && s.name === "run");
+    expect(method?.modifiers).toEqual({ visibility: "protected", isStatic: true });
+  });
+
+  it("captures a class constant's visibility and final modifier", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass C {\n    final public const MAX = 100;\n}\n");
+    const { symbols } = walk(ast);
+    const constant = symbols.find((s) => s.kind === "constant" && s.name === "MAX");
+    expect(constant?.containerName).toBe("C");
+    expect(constant?.modifiers).toEqual({ visibility: "public", isFinal: true });
+  });
+
+  it("merges property-statement modifiers (visibility/static) with the property's own readonly flag", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n    protected static int $count = 0;\n    private readonly string $name;\n}\n",
+    );
+    const { symbols } = walk(ast);
+
+    const count = symbols.find((s) => s.kind === "property" && s.name === "count");
+    expect(count?.modifiers).toEqual({ visibility: "protected", isStatic: true });
+
+    const name = symbols.find((s) => s.kind === "property" && s.name === "name");
+    expect(name?.modifiers).toEqual({ visibility: "private", isReadonly: true });
+  });
+
+  it("stores a class's bare extends name on its own symbol", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass Post extends Model {}\n");
+    const { symbols } = walk(ast);
+    const post = symbols.find((s) => s.kind === "class" && s.name === "Post");
+    expect(post?.extends).toBe("Model");
+  });
+
+  it("captures self/parent/static references with their enclosing class name", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass Post extends Model {\n    public function save() {\n        self::validate();\n        parent::save();\n        return new static();\n    }\n}\n",
+    );
+    const { references } = walk(ast);
+
+    const self = references.find((r) => r.name === "self");
+    expect(self?.containerClassName).toBe("Post");
+
+    const parent = references.find((r) => r.name === "parent");
+    expect(parent?.containerClassName).toBe("Post");
+
+    const staticRef = references.find((r) => r.name === "static");
+    expect(staticRef?.containerClassName).toBe("Post");
+  });
+
+  it("does not leak a method's own name as containerClassName for references inside it", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass Greeter {\n    public function greet() {\n        return self::class;\n    }\n}\n",
+    );
+    const { references } = walk(ast);
+    const self = references.find((r) => r.name === "self");
+    // regression guard: containerClassName must be the class ("Greeter"), never the method ("greet")
+    expect(self?.containerClassName).toBe("Greeter");
+  });
+
+  it("indexes a top-level (global) constant, not just class constants", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nconst MAX_ITEMS = 10;\n");
+    const { symbols } = walk(ast);
+    const constant = symbols.find((s) => s.kind === "constant" && s.name === "MAX_ITEMS");
+    expect(constant?.containerName).toBeUndefined();
+  });
+
+  it("attaches a function's @param/@return docblock", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\n/**\n * @param int $x\n * @return string|null\n */\nfunction format(int $x) {}\n",
+    );
+    const { symbols } = walk(ast);
+    const format = symbols.find((s) => s.kind === "function" && s.name === "format");
+    expect(format?.docBlock?.params).toEqual([{ name: "$x", type: "int" }]);
+    expect(format?.docBlock?.returnType).toBe("string|null");
+  });
+
+  it("attaches a property's @var docblock (from the statement, not the property itself)", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n    /** @var string[] */\n    public $tags;\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const tags = symbols.find((s) => s.kind === "property" && s.name === "tags");
+    expect(tags?.docBlock?.varType).toBe("string[]");
+  });
+
+  it("attaches a class's IDE-helper style @property/@method docblock", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\n/**\n * @property int $id\n * @property-read string $name\n * @method static self make(int $x)\n */\nclass Post {}\n",
+    );
+    const { symbols } = walk(ast);
+    const post = symbols.find((s) => s.kind === "class" && s.name === "Post");
+    expect(post?.docBlock?.properties).toEqual([
+      { variant: "property", type: "int", name: "$id" },
+      { variant: "property-read", type: "string", name: "$name" },
+    ]);
+    expect(post?.docBlock?.methods).toEqual([{ isStatic: true, returnType: "self", name: "make", params: "int $x" }]);
+  });
+
+  it("leaves docBlock undefined when there's no leading comment", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nfunction bare() {}\n");
+    const { symbols } = walk(ast);
+    const bare = symbols.find((s) => s.kind === "function" && s.name === "bare");
+    expect(bare?.docBlock).toBeUndefined();
+  });
+
+  it("infers parameter and return types from native type-hints", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nfunction make(int $x, ?string $name): App\\Models\\Post {}\n",
+    );
+    const { symbols } = walk(ast);
+    const make = symbols.find((s) => s.kind === "function" && s.name === "make");
+
+    expect(make?.parameters).toEqual([
+      { name: "x", type: { kind: "scalar", name: "int" } },
+      { name: "name", type: { kind: "nullable", inner: { kind: "scalar", name: "string" } } },
+    ]);
+    expect(make?.returnType).toEqual({ kind: "class", name: "App\\Models\\Post" });
+  });
+
+  it("falls back to @param/@return docblock types when there's no native hint", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\n/**\n * @param int $x\n * @return string|null\n */\nfunction legacy($x) {}\n",
+    );
+    const { symbols } = walk(ast);
+    const legacy = symbols.find((s) => s.kind === "function" && s.name === "legacy");
+
+    expect(legacy?.parameters).toEqual([{ name: "x", type: { kind: "scalar", name: "int" } }]);
+    expect(legacy?.returnType).toEqual({
+      kind: "union",
+      types: [{ kind: "scalar", name: "string" }, { kind: "scalar", name: "null" }],
+    });
+  });
+
+  it("prefers a native return type over a conflicting @return docblock", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\n/**\n * @return string\n */\nfunction make(): int {}\n",
+    );
+    const { symbols } = walk(ast);
+    const make = symbols.find((s) => s.kind === "function" && s.name === "make");
+    expect(make?.returnType).toEqual({ kind: "scalar", name: "int" });
+  });
+
+  it("infers a native union type hint", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nfunction f(int|string $x) {}\n");
+    const { symbols } = walk(ast);
+    const f = symbols.find((s) => s.kind === "function" && s.name === "f");
+    expect(f?.parameters).toEqual([
+      { name: "x", type: { kind: "union", types: [{ kind: "scalar", name: "int" }, { kind: "scalar", name: "string" }] } },
+    ]);
+  });
+
+  it("infers self/static/parent return types", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n    public function withSelf(): self {}\n    public static function withStatic(): static {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+    expect(symbols.find((s) => s.name === "withSelf")?.returnType).toEqual({ kind: "self" });
+    expect(symbols.find((s) => s.name === "withStatic")?.returnType).toEqual({ kind: "static" });
+  });
+
+  it("infers a typed property's native type, falling back to @var", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n    public ?int $count = 0;\n\n    /** @var string[] */\n    public $tags;\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const count = symbols.find((s) => s.name === "count");
+    expect(count?.propertyType).toEqual({ kind: "nullable", inner: { kind: "scalar", name: "int" } });
+
+    const tags = symbols.find((s) => s.name === "tags");
+    expect(tags?.propertyType).toEqual({ kind: "array", itemType: { kind: "scalar", name: "string" } });
+  });
+
+  it("captures a `new` assignment's source", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\n$post = new Post();\n");
+    const { assignments } = walk(ast);
+    expect(assignments).toEqual([{ variableName: "post", range: expect.anything(), source: { kind: "new", className: "Post" } }]);
+  });
+
+  it("captures a function-call and static-method-call assignment source", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\n$a = helper();\n$b = Post::find(1);\n");
+    const { assignments } = walk(ast);
+    expect(assignments[0]?.source).toEqual({ kind: "functionCall", functionName: "helper" });
+    expect(assignments[1]?.source).toEqual({ kind: "staticMethodCall", className: "Post", methodName: "find" });
+  });
+
+  it("captures a variable-to-variable assignment and a literal assignment", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\n$a = $post;\n$b = 5;\n$c = 'hi';\n$d = true;\n");
+    const { assignments } = walk(ast);
+    expect(assignments[0]?.source).toEqual({ kind: "variable", variableName: "post" });
+    expect(assignments[1]?.source).toEqual({ kind: "literal", type: { kind: "scalar", name: "int" } });
+    expect(assignments[2]?.source).toEqual({ kind: "literal", type: { kind: "scalar", name: "string" } });
+    expect(assignments[3]?.source).toEqual({ kind: "literal", type: { kind: "scalar", name: "bool" } });
+  });
+
+  it("captures a property-access and a method-call-chain assignment source", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\n$title = $post->title;\n$name = $post->author()->name;\n",
+    );
+    const { assignments } = walk(ast);
+    expect(assignments[0]?.source).toEqual({
+      kind: "propertyAccess",
+      on: { kind: "variable", variableName: "post" },
+      propertyName: "title",
+    });
+    expect(assignments[1]?.source).toEqual({
+      kind: "propertyAccess",
+      on: { kind: "methodCall", on: { kind: "variable", variableName: "post" }, methodName: "author" },
+      propertyName: "name",
+    });
+  });
+
+  it("records the enclosing class for an assignment inside a method", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n    public function f() {\n        $x = new Post();\n    }\n}\n",
+    );
+    const { assignments } = walk(ast);
+    expect(assignments[0]?.containerClassName).toBe("C");
+  });
+
+  it("still captures references inside an assignment's right-hand side", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nuse App\\Models\\Post;\n$x = new Post();\n");
+    const { references } = walk(ast);
+    expect(references.some((r) => r.kind === "name" && r.name === "Post")).toBe(true);
+  });
+
+  it("captures a class's implements clause", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass Post implements Countable, ArrayAccess {}\n");
+    const { symbols } = walk(ast);
+    const post = symbols.find((s) => s.kind === "class" && s.name === "Post");
+    expect(post?.implementsNames).toEqual(["Countable", "ArrayAccess"]);
+  });
+
+  it("captures an interface's multi-extends clause", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\ninterface HasName extends Named, Countable {}\n");
+    const { symbols } = walk(ast);
+    const iface = symbols.find((s) => s.kind === "interface" && s.name === "HasName");
+    expect(iface?.extendsNames).toEqual(["Named", "Countable"]);
+  });
+
+  it("captures traits used in a class body", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass Post {\n    use Loggable, Sortable;\n}\n");
+    const { symbols } = walk(ast);
+    const post = symbols.find((s) => s.kind === "class" && s.name === "Post");
+    expect(post?.traitNames).toEqual(["Loggable", "Sortable"]);
+  });
+
+  it("captures trait `insteadof` exclusions and `as` aliases", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass Post {\n    use Loggable, Sortable {\n        Loggable::log insteadof Sortable;\n        Sortable::sort as protected sortItems;\n    }\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const post = symbols.find((s) => s.kind === "class" && s.name === "Post");
+    expect(post?.traitExclusions).toEqual([{ trait: "Sortable", method: "log" }]);
+    expect(post?.traitAliases).toEqual([{ trait: "Sortable", method: "sort", alias: "sortItems" }]);
+  });
+
+  it("leaves implements/extendsNames/traitNames undefined when there are none", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass Plain {}\n");
+    const { symbols } = walk(ast);
+    const plain = symbols.find((s) => s.kind === "class" && s.name === "Plain");
+    expect(plain?.implementsNames).toBeUndefined();
+    expect(plain?.traitNames).toBeUndefined();
+  });
+
+  it("keeps the ordinary `namespace Foo;` (no braces) form as the file-level namespace", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nnamespace App\\Models;\nclass Post {}\n");
+    const result = walk(ast);
+    expect(result.namespace).toBe("App\\Models");
+    expect(result.symbols.find((s) => s.name === "Post")?.namespace).toBe("App\\Models");
+  });
+
+  it("scopes each braced `namespace { ... }` block to its own symbols, not leaking into the next block (regression guard)", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nnamespace {\n    class Global1 {}\n}\n\nnamespace Sub {\n    class Scoped {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+
+    const global1 = symbols.find((s) => s.name === "Global1");
+    expect(global1?.namespace).toBeUndefined();
+
+    const scoped = symbols.find((s) => s.name === "Scoped");
+    expect(scoped?.namespace).toBe("Sub");
+  });
 });

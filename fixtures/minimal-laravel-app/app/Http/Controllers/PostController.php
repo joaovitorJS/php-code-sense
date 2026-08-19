@@ -10,4 +10,10 @@ class PostController
     {
         return Post::find($id);
     }
+
+    public function findAndReturn(int $id)
+    {
+        $post = Post::find($id);
+        return $post;
+    }
 }

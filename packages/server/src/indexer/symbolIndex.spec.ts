@@ -72,4 +72,17 @@ describe("SymbolIndex", () => {
     expect(fileIndex?.namespace).toBe("App\\Models");
     expect(fileIndex?.imports).toContainEqual({ alias: "Model", fqn: "Illuminate\\Database\\Eloquent\\Model" });
   });
+
+  it("finds the class enclosing a position, by range not just name token", () => {
+    const uri = "file:///class.php";
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(uri, "<?php\nclass Post {\n    public function save(): void {\n    }\n}\n"),
+    );
+
+    // line 2 (0-based) is inside the class body but not on the "Post" name token itself
+    expect(index.findEnclosingClassName(uri, { line: 2, character: 10 })).toBe("Post");
+    // line 0 (the "<?php" line) is outside any class
+    expect(index.findEnclosingClassName(uri, { line: 0, character: 0 })).toBeUndefined();
+  });
 });

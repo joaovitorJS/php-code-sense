@@ -1,8 +1,35 @@
 import type { Program } from "php-parser";
 import type { Range } from "vscode-languageserver/node";
+import { parseDocBlock, type DocBlock } from "./docblock";
+import { resolveBareNameFqn } from "./nameResolution";
+import { parseType, type PhpType } from "../types/phpType";
 
-export type SymbolKind = "class" | "function" | "method" | "property" | "variable";
+export type SymbolKind = "class" | "interface" | "trait" | "enum" | "function" | "method" | "property" | "constant" | "variable";
 export type ReferenceKind = "call" | "name" | "variable";
+
+export interface SymbolModifiers {
+  visibility?: "public" | "protected" | "private";
+  isStatic?: boolean;
+  isAbstract?: boolean;
+  isFinal?: boolean;
+  isReadonly?: boolean;
+}
+
+export interface TypedParameter {
+  name: string;
+  type?: PhpType;
+}
+
+export interface TraitAlias {
+  trait: string;
+  method: string;
+  alias: string;
+}
+
+export interface TraitExclusion {
+  trait: string;
+  method: string;
+}
 
 export interface IndexedSymbol {
   name: string;
@@ -10,13 +37,44 @@ export interface IndexedSymbol {
   range: Range;
   nameRange: Range;
   containerName?: string;
+  /**
+   * The namespace active where *this symbol itself* was declared — not
+   * necessarily the file's only namespace: a single file can hold several
+   * `namespace { ... }` blocks (rare in application code, but real — PHP core
+   * stub files do this to declare both global and sub-namespaced classes).
+   * Prefer this over `FileIndex.namespace` when computing a symbol's FQN.
+   */
+  namespace?: string;
   signature?: string;
+  modifiers?: SymbolModifiers;
+  /** For `kind: "class"` — the bare (not yet FQN-resolved) name in its `extends` clause, if any. */
+  extends?: string;
+  /** Fase 3.5: whatever `@param`/`@return`/`@var`/`@property`/`@method` tags its leading docblock had. */
+  docBlock?: DocBlock;
+  /** Fase 3.7 — for `kind: "function" | "method"`: each parameter's type, native hint preferred over a matching `@param`. */
+  parameters?: TypedParameter[];
+  /** Fase 3.7 — for `kind: "function" | "method"`: native return type-hint, falling back to `@return`. */
+  returnType?: PhpType;
+  /** Fase 3.7 — for `kind: "property"`: native type-hint, falling back to the statement's `@var`. */
+  propertyType?: PhpType;
+  /** Fase 3.9 — for `kind: "class" | "enum"`: bare (unresolved) interface names in its `implements` clause. */
+  implementsNames?: string[];
+  /** Fase 3.9 — for `kind: "interface"`: bare (unresolved) names in its (possibly multiple) `extends` clause. */
+  extendsNames?: string[];
+  /** Fase 3.9 — for `kind: "class" | "trait" | "enum"`: bare (unresolved) names from `use Trait1, Trait2;`. */
+  traitNames?: string[];
+  /** Fase 3.9 — `TraitB::method as aliasName` adaptations declared in this class's trait use. */
+  traitAliases?: TraitAlias[];
+  /** Fase 3.9 — `TraitA::method insteadof TraitB;` adaptations — the *losing* trait+method pairs to exclude. */
+  traitExclusions?: TraitExclusion[];
 }
 
 export interface ReferenceEntry {
   name: string;
   range: Range;
   kind: ReferenceKind;
+  /** The class/interface/trait/enum lexically enclosing this reference, if any — what `self`/`static`/`parent` resolve against. */
+  containerClassName?: string;
 }
 
 /** One `use` import: the local name code refers to it by, and the FQN it actually points to. */
@@ -25,11 +83,36 @@ export interface ImportEntry {
   fqn: string;
 }
 
+/**
+ * Fase 3.8: the syntactic shape of an assignment's right-hand side — just
+ * enough to resolve it into a `PhpType` *later*, once a `SymbolIndex` +
+ * `CrossFileIndex` exist (walk.ts itself only ever sees one file in isolation).
+ * `methodCall`/`propertyAccess` nest an inner `AssignmentSource` so a chain
+ * like `$post->author()->name` resolves one hop at a time.
+ */
+export type AssignmentSource =
+  | { kind: "new"; className: string }
+  | { kind: "functionCall"; functionName: string }
+  | { kind: "staticMethodCall"; className: string; methodName: string }
+  | { kind: "variable"; variableName: string }
+  | { kind: "methodCall"; on: AssignmentSource; methodName: string }
+  | { kind: "propertyAccess"; on: AssignmentSource; propertyName: string }
+  | { kind: "literal"; type: PhpType }
+  | { kind: "unknown" };
+
+export interface AssignmentEntry {
+  variableName: string;
+  range: Range;
+  containerClassName?: string;
+  source: AssignmentSource;
+}
+
 export interface WalkResult {
   symbols: IndexedSymbol[];
   references: ReferenceEntry[];
   namespace?: string;
   imports: ImportEntry[];
+  assignments: AssignmentEntry[];
 }
 
 // php-parser's own types.d.ts is imprecise for some fields (e.g. Class.extends
@@ -79,6 +162,12 @@ function typeNameOf(typeField: unknown): string | undefined {
   return isNode(typeField) ? nodeName(typeField) : undefined;
 }
 
+function bareNamesOf(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter(isNode).map(nodeName).filter((name): name is string => Boolean(name))
+    : [];
+}
+
 function parameterSignature(param: unknown): string {
   if (!isNode(param)) return "";
   const info = nameOf(param.name, param);
@@ -90,6 +179,29 @@ function parameterSignature(param: unknown): string {
 function classSignature(name: string, node: AnyNode): string {
   const extendsName = typeNameOf(node.extends);
   return extendsName ? `class ${name} extends ${extendsName}` : `class ${name}`;
+}
+
+// Reads whichever modifier fields the node actually has — php-parser spells the
+// same concept differently across node types (`isFinal`/`final`, `isReadonly`/`readonly`).
+function extractModifiers(node: AnyNode): SymbolModifiers | undefined {
+  const modifiers: SymbolModifiers = {};
+  if (typeof node.visibility === "string") modifiers.visibility = node.visibility as SymbolModifiers["visibility"];
+  if (node.isStatic === true) modifiers.isStatic = true;
+  if (node.isAbstract === true) modifiers.isAbstract = true;
+  if (node.isFinal === true || node.final === true) modifiers.isFinal = true;
+  if (node.isReadonly === true || node.readonly === true) modifiers.isReadonly = true;
+  return Object.keys(modifiers).length > 0 ? modifiers : undefined;
+}
+
+// Uses the *last* leading comment block (closest to the declaration) in the
+// rare case more than one precedes it; php-parser attaches raw text only —
+// tag semantics are Fase 3.5's `parseDocBlock`'s job, not php-parser's.
+function docBlockOf(node: AnyNode): DocBlock | undefined {
+  const comments = node.leadingComments;
+  if (!Array.isArray(comments) || comments.length === 0) return undefined;
+  const last: unknown = comments[comments.length - 1];
+  if (!isNode(last) || last.kind !== "commentblock" || typeof last.value !== "string") return undefined;
+  return parseDocBlock(last.value);
 }
 
 function functionSignature(name: string, node: AnyNode, kind: "function" | "method"): string {
@@ -108,7 +220,71 @@ export function walk(program: Program): WalkResult {
   const symbols: IndexedSymbol[] = [];
   const references: ReferenceEntry[] = [];
   const imports: ImportEntry[] = [];
+  const assignments: AssignmentEntry[] = [];
   let namespace: string | undefined;
+  // Tracks the class/interface/trait/enum we're lexically inside, independent of
+  // `containerName` (which tracks a *declared symbol's* owner, e.g. a method's
+  // class) — needed so a reference deep inside a method body can still resolve
+  // `self`/`static`/`parent` against the right enclosing type (Fase 3.2).
+  let currentClassName: string | undefined;
+  // Accumulates `use Trait1, Trait2 { ... }` data while inside a class/trait/enum
+  // body, applied to that classlike's own symbol once its body finishes (Fase 3.9)
+  // — `traituse` is a body statement, so this can't be known at push-time like
+  // `extends`/`implements` can.
+  let traitCollector: { names: string[]; aliases: TraitAlias[]; exclusions: TraitExclusion[] } | undefined;
+
+  // php-parser's type-hint AST shapes, converted into Fase 3.6's PhpType model:
+  // scalars/void/never/mixed/array arrive as "typereference" (reusing 3.6's own
+  // string parser for the keyword), classes as "name" — resolved against
+  // *this file's* current namespace/imports, same as any other reference,
+  // since a native type-hint is subject to the same resolution rules — self/
+  // static/parent as their own reference kinds (Fase 3.2 handles those for
+  // expressions too), and PHP 8's native unions/intersections as
+  // "uniontype"/"intersectiontype". Nested here (not top-level) specifically
+  // to close over `namespace`/`imports` as they stand at this point in the walk.
+  function typeNodeToPhpType(node: AnyNode): PhpType {
+    switch (node.kind) {
+      case "typereference":
+        return parseType(typeof node.name === "string" ? node.name : "mixed");
+      case "name":
+        return typeof node.name === "string"
+          ? { kind: "class", name: resolveBareNameFqn({ namespace, imports }, node.name) }
+          : { kind: "mixed" };
+      case "uniontype":
+        return { kind: "union", types: (Array.isArray(node.types) ? node.types : []).filter(isNode).map(typeNodeToPhpType) };
+      case "intersectiontype":
+        return {
+          kind: "intersection",
+          types: (Array.isArray(node.types) ? node.types : []).filter(isNode).map(typeNodeToPhpType),
+        };
+      case "selfreference":
+        return { kind: "self" };
+      case "parentreference":
+        return { kind: "parent" };
+      case "staticreference":
+        return { kind: "static" };
+      default:
+        return { kind: "mixed" };
+    }
+  }
+
+  /** The native type-hint, wrapped as `nullable` when flagged — `undefined` only when there's no hint at all. */
+  function nativeTypeOf(typeField: unknown, nullableFlag: unknown): PhpType | undefined {
+    if (!isNode(typeField)) return undefined;
+    const base = typeNodeToPhpType(typeField);
+    return nullableFlag === true ? { kind: "nullable", inner: base } : base;
+  }
+
+  function parametersOf(node: AnyNode, docBlock: DocBlock | undefined): TypedParameter[] | undefined {
+    if (!Array.isArray(node.arguments)) return undefined;
+    return node.arguments.filter(isNode).map((param): TypedParameter => {
+      const info = nameOf(param.name, param);
+      const paramName = info?.name ?? "?";
+      const fromDoc = docBlock?.params.find((p) => p.name === `$${paramName}`);
+      const type = nativeTypeOf(param.type, param.nullable) ?? (fromDoc ? parseType(fromDoc.type) : undefined);
+      return { name: paramName, type };
+    });
+  }
 
   function visitChildren(children: unknown, containerName: string | undefined): void {
     if (Array.isArray(children)) {
@@ -116,35 +292,151 @@ export function walk(program: Program): WalkResult {
     }
   }
 
+  // Runs `body`, collecting any `traituse` inside it into a fresh collector, then
+  // applies the result onto `classSymbol` (shared by visitClass/visitClassLike
+  // since a class/trait/enum body can all contain `use Trait;` — an interface's
+  // body cannot, but running this over it too is harmless: it'll just stay empty).
+  function visitClassLikeBody(classSymbol: IndexedSymbol | undefined, body: unknown, className: string | undefined): void {
+    const previousClassName = currentClassName;
+    const previousTraitCollector = traitCollector;
+    currentClassName = className;
+    traitCollector = { names: [], aliases: [], exclusions: [] };
+
+    visitChildren(body, className);
+
+    if (classSymbol && traitCollector.names.length > 0) classSymbol.traitNames = traitCollector.names;
+    if (classSymbol && traitCollector.aliases.length > 0) classSymbol.traitAliases = traitCollector.aliases;
+    if (classSymbol && traitCollector.exclusions.length > 0) classSymbol.traitExclusions = traitCollector.exclusions;
+
+    traitCollector = previousTraitCollector;
+    currentClassName = previousClassName;
+  }
+
   function visitClass(node: AnyNode): void {
     const info = nameOf(node.name, node);
+    const extendsName = isNode(node.extends) ? nodeName(node.extends) : undefined;
+    const implementsNames = bareNamesOf(node.implements);
+    let classSymbol: IndexedSymbol | undefined;
     if (info && node.loc) {
-      symbols.push({
+      classSymbol = {
         name: info.name,
         kind: "class",
         range: toRange(node.loc),
         nameRange: info.range,
+        namespace,
         signature: classSignature(info.name, node),
-      });
+        modifiers: extractModifiers(node),
+        extends: extendsName,
+        implementsNames: implementsNames.length > 0 ? implementsNames : undefined,
+        docBlock: docBlockOf(node),
+      };
+      symbols.push(classSymbol);
     }
     const ext = node.extends;
     if (isNode(ext) && ext.loc) {
       const extName = nodeName(ext);
-      if (extName) references.push({ name: extName, range: toRange(ext.loc), kind: "name" });
+      if (extName) references.push({ name: extName, range: toRange(ext.loc), kind: "name", containerClassName: currentClassName });
     }
-    visitChildren(node.body, info?.name);
+    visitClassLikeBody(classSymbol, node.body, info?.name);
+  }
+
+  // Interfaces/traits/enums share the same "name + body" shape as a class but
+  // have no abstract/final/readonly modifiers of their own. Interfaces can
+  // `extends` several others (`node.extends` is an array here, unlike a
+  // class's single one); enums can `implements`; only class/trait/enum bodies
+  // can contain `use Trait;`.
+  function visitClassLike(node: AnyNode, kind: "interface" | "trait" | "enum"): void {
+    const info = nameOf(node.name, node);
+    const extendsNames = kind === "interface" ? bareNamesOf(node.extends) : [];
+    const implementsNames = kind === "enum" ? bareNamesOf(node.implements) : [];
+    let classSymbol: IndexedSymbol | undefined;
+    if (info && node.loc) {
+      classSymbol = {
+        name: info.name,
+        kind,
+        range: toRange(node.loc),
+        nameRange: info.range,
+        namespace,
+        signature: `${kind} ${info.name}`,
+        extendsNames: extendsNames.length > 0 ? extendsNames : undefined,
+        implementsNames: implementsNames.length > 0 ? implementsNames : undefined,
+        docBlock: docBlockOf(node),
+      };
+      symbols.push(classSymbol);
+    }
+    visitClassLikeBody(classSymbol, node.body, info?.name);
+  }
+
+  function visitTraitUse(node: AnyNode): void {
+    if (!traitCollector) return;
+    traitCollector.names.push(...bareNamesOf(node.traits));
+
+    const adaptations = Array.isArray(node.adaptations) ? node.adaptations : [];
+    for (const adaptation of adaptations) {
+      if (!isNode(adaptation)) continue;
+
+      if (adaptation.kind === "traitprecedence") {
+        const winningTrait = isNode(adaptation.trait) ? nodeName(adaptation.trait) : undefined;
+        const method = isNode(adaptation.method) ? nodeName(adaptation.method) : undefined;
+        if (!method) continue;
+        for (const losingTrait of bareNamesOf(adaptation.instead)) {
+          traitCollector.exclusions.push({ trait: losingTrait, method });
+        }
+        void winningTrait; // the winner needs no bookkeeping — simply not excluding it is enough
+      } else if (adaptation.kind === "traitalias") {
+        const trait = isNode(adaptation.trait) ? nodeName(adaptation.trait) : undefined;
+        const method = isNode(adaptation.method) ? nodeName(adaptation.method) : undefined;
+        const alias = isNode(adaptation.as) ? nodeName(adaptation.as) : undefined;
+        if (trait && method && alias) traitCollector.aliases.push({ trait, method, alias });
+      }
+    }
+  }
+
+  function visitEnumCase(node: AnyNode, containerName: string | undefined): void {
+    const info = nameOf(node.name, node);
+    if (info && node.loc) {
+      symbols.push({ name: info.name, kind: "constant", range: toRange(node.loc), nameRange: info.range, containerName, namespace });
+    }
+  }
+
+  function visitClassConstant(node: AnyNode, containerName: string | undefined): void {
+    const modifiers = extractModifiers(node);
+    const docBlock = docBlockOf(node);
+    const constants = Array.isArray(node.constants) ? node.constants : [];
+    for (const constant of constants) {
+      if (!isNode(constant)) continue;
+      const info = nameOf(constant.name, constant);
+      if (info && constant.loc) {
+        symbols.push({
+          name: info.name,
+          kind: "constant",
+          range: toRange(constant.loc),
+          nameRange: info.range,
+          containerName,
+          namespace,
+          modifiers,
+          docBlock,
+        });
+      }
+    }
   }
 
   function visitFunctionLike(node: AnyNode, kind: "function" | "method", containerName: string | undefined): void {
     const info = nameOf(node.name, node);
     if (info && node.loc) {
+      const docBlock = docBlockOf(node);
       symbols.push({
         name: info.name,
         kind,
         range: toRange(node.loc),
         nameRange: info.range,
         containerName,
+        namespace,
         signature: functionSignature(info.name, node, kind),
+        modifiers: kind === "method" ? extractModifiers(node) : undefined,
+        docBlock,
+        parameters: parametersOf(node, docBlock),
+        returnType: nativeTypeOf(node.type, node.nullable) ?? (docBlock?.returnType ? parseType(docBlock.returnType) : undefined),
       });
     }
     // descend into parameters (default-value expressions may contain calls) and the body
@@ -152,15 +444,40 @@ export function walk(program: Program): WalkResult {
     visitNode(node.body, info?.name ?? containerName);
   }
 
-  function visitProperty(node: AnyNode, containerName: string | undefined): void {
+  // `public static int $count = 0;` puts visibility/isStatic/isAbstract/isFinal (and
+  // the docblock, usually a `@var` tag) on the *statement* — shared across every
+  // property it declares — while `readonly` is per-property.
+  function visitPropertyStatement(node: AnyNode, containerName: string | undefined): void {
+    const statementModifiers = extractModifiers(node);
+    const statementDocBlock = docBlockOf(node);
+    const properties = Array.isArray(node.properties) ? node.properties : [];
+    for (const property of properties) {
+      if (isNode(property)) visitProperty(property, containerName, statementModifiers, statementDocBlock);
+    }
+  }
+
+  function visitProperty(
+    node: AnyNode,
+    containerName: string | undefined,
+    statementModifiers?: SymbolModifiers,
+    docBlock?: DocBlock,
+  ): void {
     const info = nameOf(node.name, node);
     if (info && node.loc) {
+      const ownModifiers = extractModifiers(node);
+      const modifiers =
+        statementModifiers || ownModifiers ? { ...statementModifiers, ...ownModifiers } : undefined;
+      const propertyType = nativeTypeOf(node.type, node.nullable) ?? (docBlock?.varType ? parseType(docBlock.varType) : undefined);
       symbols.push({
         name: info.name,
         kind: "property",
         range: toRange(node.loc),
         nameRange: info.range,
         containerName,
+        namespace,
+        modifiers,
+        docBlock,
+        propertyType,
       });
     }
     visitNode(node.value, containerName);
@@ -171,7 +488,7 @@ export function walk(program: Program): WalkResult {
     if (isNode(callee) && callee.kind === "name" && callee.loc) {
       // plain call (`bar(5)`): the callee IS the name, record it directly as "call".
       const name = nodeName(callee);
-      if (name) references.push({ name, range: toRange(callee.loc), kind: "call" });
+      if (name) references.push({ name, range: toRange(callee.loc), kind: "call", containerClassName: currentClassName });
     } else {
       // static call (`Post::find(1)`) or other calleee shape: descend generically so the
       // "name" case below picks up the class name nested inside (e.g. a staticlookup's `.what`).
@@ -182,8 +499,68 @@ export function walk(program: Program): WalkResult {
 
   function visitVariable(node: AnyNode): void {
     if (typeof node.name === "string" && node.loc) {
-      references.push({ name: node.name, range: toRange(node.loc), kind: "variable" });
+      references.push({ name: node.name, range: toRange(node.loc), kind: "variable", containerClassName: currentClassName });
     }
+  }
+
+  // Purely syntactic — doesn't resolve anything, just describes the RHS shape
+  // (`new X`, `f()`, `X::m()`, `$other`, `$x->m()`, `$x->p`, a literal, or
+  // anything else) for Fase 3.8's post-indexing propagation step to resolve.
+  function describeAssignmentSource(node: unknown): AssignmentSource {
+    if (!isNode(node)) return { kind: "unknown" };
+
+    switch (node.kind) {
+      case "new": {
+        const className = isNode(node.what) ? nodeName(node.what) : undefined;
+        return className ? { kind: "new", className } : { kind: "unknown" };
+      }
+      case "variable":
+        return typeof node.name === "string" ? { kind: "variable", variableName: node.name } : { kind: "unknown" };
+      case "number":
+        return { kind: "literal", type: { kind: "scalar", name: "int" } };
+      case "string":
+        return { kind: "literal", type: { kind: "scalar", name: "string" } };
+      case "boolean":
+        return { kind: "literal", type: { kind: "scalar", name: "bool" } };
+      case "array":
+        return { kind: "literal", type: { kind: "array" } };
+      case "call": {
+        const callee = node.what;
+        if (isNode(callee) && callee.kind === "name" && typeof callee.name === "string") {
+          return { kind: "functionCall", functionName: callee.name };
+        }
+        if (isNode(callee) && callee.kind === "staticlookup") {
+          const classRef = isNode(callee.what) ? nodeName(callee.what) : undefined;
+          const methodName = isNode(callee.offset) ? nodeName(callee.offset) : undefined;
+          if (classRef && methodName) return { kind: "staticMethodCall", className: classRef, methodName };
+        }
+        if (isNode(callee) && callee.kind === "propertylookup") {
+          const methodName = isNode(callee.offset) ? nodeName(callee.offset) : undefined;
+          if (methodName) return { kind: "methodCall", on: describeAssignmentSource(callee.what), methodName };
+        }
+        return { kind: "unknown" };
+      }
+      case "propertylookup": {
+        const propertyName = isNode(node.offset) ? nodeName(node.offset) : undefined;
+        return propertyName ? { kind: "propertyAccess", on: describeAssignmentSource(node.what), propertyName } : { kind: "unknown" };
+      }
+      default:
+        return { kind: "unknown" };
+    }
+  }
+
+  function visitAssign(node: AnyNode, containerName: string | undefined): void {
+    const left = node.left;
+    if (isNode(left) && left.kind === "variable" && typeof left.name === "string" && node.loc) {
+      assignments.push({
+        variableName: left.name,
+        range: toRange(node.loc),
+        containerClassName: currentClassName,
+        source: describeAssignmentSource(node.right),
+      });
+    }
+    visitNode(node.left, containerName);
+    visitNode(node.right, containerName);
   }
 
   // Reached via generic fallback traversal wherever a bare class/type name
@@ -191,8 +568,14 @@ export function walk(program: Program): WalkResult {
   // `.what`), parameter/return/property type-hints, instanceof, catch types.
   function visitName(node: AnyNode): void {
     if (typeof node.name === "string" && node.loc) {
-      references.push({ name: node.name, range: toRange(node.loc), kind: "name" });
+      references.push({ name: node.name, range: toRange(node.loc), kind: "name", containerClassName: currentClassName });
     }
+  }
+
+  // `self`/`static`/`parent` are their own node kinds in php-parser (not "name"),
+  // but behave like a bare class-name reference for resolution purposes (Fase 3.2).
+  function visitKeywordReference(node: AnyNode, name: string): void {
+    if (node.loc) references.push({ name, range: toRange(node.loc), kind: "name", containerClassName: currentClassName });
   }
 
   // `use App\{Foo, Bar as Baz};` shares one groupPrefix ("App") across several
@@ -218,18 +601,65 @@ export function walk(program: Program): WalkResult {
       case "block":
         visitChildren(node.children, containerName);
         return;
-      case "namespace":
-        if (typeof node.name === "string" && node.name.length > 0) namespace = node.name;
-        visitChildren(node.children, containerName);
+      case "namespace": {
+        const hasName = typeof node.name === "string" && node.name.length > 0;
+        if (node.withBrackets === true) {
+          // `namespace Foo { ... }` / `namespace { ... }` — braced form. PHP
+          // allows several such blocks in one file (rare in application code,
+          // but real: PHP core stub files declare both global-namespace and
+          // sub-namespaced classes this way), so scope this block's namespace
+          // to just its own children and restore afterward.
+          const previousNamespace = namespace;
+          namespace = hasName ? (node.name as string) : undefined;
+          visitChildren(node.children, containerName);
+          namespace = previousNamespace;
+        } else {
+          // `namespace Foo;` — no braces. PHP forbids mixing this form with the
+          // braced one in the same file, so this is the file's one and only
+          // namespace, applying from here to EOF — nothing to restore.
+          if (hasName) namespace = node.name as string;
+          visitChildren(node.children, containerName);
+        }
         return;
+      }
       case "usegroup":
         visitUseGroup(node);
         return;
       case "name":
         visitName(node);
         return;
+      case "selfreference":
+        visitKeywordReference(node, "self");
+        return;
+      case "parentreference":
+        visitKeywordReference(node, "parent");
+        return;
+      case "staticreference":
+        visitKeywordReference(node, "static");
+        return;
       case "class":
         visitClass(node);
+        return;
+      case "interface":
+        visitClassLike(node, "interface");
+        return;
+      case "trait":
+        visitClassLike(node, "trait");
+        return;
+      case "enum":
+        visitClassLike(node, "enum");
+        return;
+      case "enumcase":
+        visitEnumCase(node, containerName);
+        return;
+      case "traituse":
+        visitTraitUse(node);
+        return;
+      case "classconstant":
+      case "constantstatement":
+        // top-level `const FOO = 1;` (constantstatement) has the same `.constants`
+        // shape as a class constant, just with no visibility/final modifiers.
+        visitClassConstant(node, containerName);
         return;
       case "function":
         visitFunctionLike(node, "function", containerName);
@@ -238,7 +668,7 @@ export function walk(program: Program): WalkResult {
         visitFunctionLike(node, "method", containerName);
         return;
       case "propertystatement":
-        visitChildren(node.properties, containerName);
+        visitPropertyStatement(node, containerName);
         return;
       case "property":
         visitProperty(node, containerName);
@@ -249,9 +679,12 @@ export function walk(program: Program): WalkResult {
       case "variable":
         visitVariable(node);
         return;
+      case "assign":
+        visitAssign(node, containerName);
+        return;
       default:
         // Generic fallback for every other expression/statement kind (bin, return,
-        // assign, string, etc.) — descend into own properties that look like a node
+        // string, etc.) — descend into own properties that look like a node
         // or an array of nodes, without interpreting their meaning. This reaches
         // call/variable references buried in expressions without hand-enumerating
         // every expression shape php-parser produces (dozens of kinds, most of
@@ -264,5 +697,5 @@ export function walk(program: Program): WalkResult {
   }
 
   visitNode(program, undefined);
-  return { symbols, references, namespace, imports };
+  return { symbols, references, namespace, imports, assignments };
 }

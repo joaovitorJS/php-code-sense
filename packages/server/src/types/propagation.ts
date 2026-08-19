@@ -1,0 +1,90 @@
+import type { Position } from "vscode-languageserver/node";
+import type { AssignmentSource } from "../indexer/walk";
+import type { CrossFileIndex } from "../indexer/crossFileIndex";
+import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
+import { findMethodReturnType, findPropertyType, inferFunctionCallType, inferNewExpressionType, inferStaticMethodCallType } from "./inference";
+import type { PhpType } from "./phpType";
+
+function isBeforeOrAt(a: Position, b: Position): boolean {
+  return a.line < b.line || (a.line === b.line && a.character <= b.character);
+}
+
+function classFqnOf(type: PhpType | undefined): string | undefined {
+  return type?.kind === "class" ? type.name : undefined;
+}
+
+const MAX_DEPTH = 10;
+
+function resolveAssignmentSource(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fileIndex: FileIndex,
+  source: AssignmentSource,
+  containerClassName: string | undefined,
+  position: Position,
+  depth: number,
+): PhpType | undefined {
+  if (depth > MAX_DEPTH) return undefined;
+
+  switch (source.kind) {
+    case "new":
+      return inferNewExpressionType(fileIndex, source.className, containerClassName);
+    case "functionCall":
+      return inferFunctionCallType(symbolIndex, fileIndex, source.functionName, containerClassName);
+    case "staticMethodCall":
+      return inferStaticMethodCallType(symbolIndex, crossFileIndex, fileIndex, source.className, source.methodName, containerClassName);
+    case "literal":
+      return source.type;
+    case "variable":
+      return inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, source.variableName, position, containerClassName, depth + 1);
+    case "methodCall": {
+      const onType = resolveAssignmentSource(symbolIndex, crossFileIndex, fileIndex, source.on, containerClassName, position, depth + 1);
+      const fqn = classFqnOf(onType);
+      return fqn ? findMethodReturnType(symbolIndex, crossFileIndex, fqn, source.methodName) : undefined;
+    }
+    case "propertyAccess": {
+      const onType = resolveAssignmentSource(symbolIndex, crossFileIndex, fileIndex, source.on, containerClassName, position, depth + 1);
+      const fqn = classFqnOf(onType);
+      return fqn ? findPropertyType(symbolIndex, crossFileIndex, fqn, source.propertyName) : undefined;
+    }
+    case "unknown":
+      return undefined;
+  }
+}
+
+/**
+ * Fase 3.8: "what type does `$variableName` have right before `position`" —
+ * the simplest possible flow analysis, last-assignment-wins in textual order,
+ * same file only. No branch/loop-aware merging (an `if`/`else` assigning two
+ * different types picks whichever one is textually last) — that refinement is
+ * for later; "básica" propagation just needs assignments to chain correctly:
+ * `$x = new Post(); $y = $x;` should say `$y` is a `Post` too.
+ */
+export function inferVariableTypeAtPosition(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fileIndex: FileIndex,
+  variableName: string,
+  position: Position,
+  containerClassName?: string,
+  depth = 0,
+): PhpType | undefined {
+  if (depth > MAX_DEPTH) return undefined;
+
+  const priorAssignments = fileIndex.assignments
+    .filter((assignment) => assignment.variableName === variableName && isBeforeOrAt(assignment.range.end, position))
+    .sort((a, b) => a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character);
+
+  const latest = priorAssignments[priorAssignments.length - 1];
+  if (!latest) return undefined;
+
+  return resolveAssignmentSource(
+    symbolIndex,
+    crossFileIndex,
+    fileIndex,
+    latest.source,
+    latest.containerClassName ?? containerClassName,
+    latest.range.start,
+    depth,
+  );
+}

@@ -14,6 +14,30 @@ Sem prazo definido — projeto contínuo, construído em fases, com equipe.
 
 ---
 
+## Setup (ao clonar)
+
+```bash
+git clone --recurse-submodules <url-do-repo>
+# se já clonou sem --recurse-submodules:
+git submodule update --init
+
+nvm use   # Node 20.20.2 (.nvmrc) — engines exige node ">=20 <21"
+pnpm install
+```
+
+- **`git submodule update --init` é obrigatório.** O repo usa
+  `vendor/phpstorm-stubs` (submodule apontando pro
+  [`JetBrains/phpstorm-stubs`](https://github.com/JetBrains/phpstorm-stubs))
+  para os stubs do PHP core (Fase 3.10). Sem isso, `vendor/phpstorm-stubs`
+  fica vazio e o servidor simplesmente não indexa símbolos nativos (`DateTime`,
+  `PDO`, `array_map`, etc.) — falha silenciosa, não quebra a extensão, mas
+  autocomplete/inferência pra código nativo do PHP não funciona.
+- Node precisa ser a versão do `.nvmrc` (20.20.2) — é a única com `pnpm` já
+  instalado neste ambiente de dev; confira o `.nvmrc`/`engines` do
+  `package.json` se estiver em outra máquina.
+
+---
+
 ## 1. Arquitetura
 
 ```
@@ -148,8 +172,8 @@ Go to Definition e Find References cross-file.
 ### Fase 3 — Resolução de Símbolos, Tipos e Autocomplete
 
 #### 3.1 — Estrutura do Symbol Index
-- [ ] Criar uma estrutura global para armazenar símbolos do workspace
-- [ ] Indexar:
+- [x] Criar uma estrutura global para armazenar símbolos do workspace
+- [x] Indexar:
       - Classes
       - Interfaces
       - Traits
@@ -158,46 +182,47 @@ Go to Definition e Find References cross-file.
       - Constantes
       - Métodos
       - Propriedades
-- [ ] Armazenar FQN, arquivo, range, namespace e modificadores
+- [x] Armazenar FQN, arquivo, range, namespace e modificadores
 - Teste: consultar o índice por FQN e recuperar corretamente o símbolo correspondente
 
 #### 3.2 — Resolução de nomes
-- [ ] Resolver símbolos considerando namespace atual
-- [ ] Resolver `use`
-- [ ] Resolver aliases (`use Foo as Bar`)
-- [ ] Resolver nomes totalmente qualificados
-- [ ] Resolver `self`, `static` e `parent`
+- [x] Resolver símbolos considerando namespace atual
+- [x] Resolver `use`
+- [x] Resolver aliases (`use Foo as Bar`)
+- [x] Resolver nomes totalmente qualificados
+- [x] Resolver `self`, `static` e `parent`
 - Teste: resolver corretamente uma referência para sua classe real em diferentes contextos
 
 #### 3.3 — Autocomplete global
-- [ ] Completar classes após `new`
-- [ ] Completar namespaces
-- [ ] Completar imports
-- [ ] Completar classes em `extends`
-- [ ] Completar interfaces em `implements`
-- [ ] Completar traits em `use`
-- [ ] Completar funções globais
-- [ ] Completar constantes globais
+- [x] Completar classes após `new`
+- [x] Completar namespaces (via prefixo de FQN no `use` de import)
+- [x] Completar imports
+- [x] Completar classes em `extends`
+- [x] Completar interfaces em `implements`
+- [x] Completar traits em `use`
+- [x] Completar funções globais
+- [x] Completar constantes globais
 - Teste: sugerir corretamente símbolos do workspace sem depender de inferência de tipos
 
 #### 3.4 — Autocomplete estático
-- [ ] Resolver classes conhecidas em acessos estáticos
-- [ ] Sugerir métodos estáticos
-- [ ] Sugerir constantes de classe
-- [ ] Sugerir propriedades estáticas
+- [x] Resolver classes conhecidas em acessos estáticos
+- [x] Sugerir métodos estáticos
+- [x] Sugerir constantes de classe
+- [x] Sugerir propriedades estáticas
 - Teste: `User::` deve listar corretamente todos os membros estáticos
 
 #### 3.5 — Parsing de DocBlocks
-- [ ] Ler `@param`
-- [ ] Ler `@return`
-- [ ] Ler `@var`
-- [ ] Ler `@property`
-- [ ] Ler `@method`
-- [ ] Suportar nullable, union, intersection e arrays tipados
+- [x] Ler `@param`
+- [x] Ler `@return`
+- [x] Ler `@var`
+- [x] Ler `@property`
+- [x] Ler `@method`
+- [x] Suportar nullable, union, intersection e arrays tipados (como texto — a
+      representação estruturada desses tipos é a 3.6)
 - Teste: recuperar corretamente os tipos declarados em DocBlocks
 
 #### 3.6 — Modelo interno de tipos
-- [ ] Implementar representação interna para:
+- [x] Implementar representação interna para:
       - Escalares
       - Classes
       - Arrays
@@ -213,56 +238,57 @@ Go to Definition e Find References cross-file.
 - Teste: serializar qualquer tipo PHP para a representação interna
 
 #### 3.7 — Inferência básica
-- [ ] Inferir tipos provenientes de `new`
-- [ ] Inferir tipos de parâmetros
-- [ ] Inferir tipos de propriedades tipadas
-- [ ] Inferir retornos declarados
-- [ ] Inferir retornos obtidos por DocBlocks
-- [ ] Inferir tipos de chamadas de função
-- [ ] Inferir tipos de chamadas de método
+- [x] Inferir tipos provenientes de `new`
+- [x] Inferir tipos de parâmetros
+- [x] Inferir tipos de propriedades tipadas
+- [x] Inferir retornos declarados
+- [x] Inferir retornos obtidos por DocBlocks
+- [x] Inferir tipos de chamadas de função
+- [x] Inferir tipos de chamadas de método (estáticas, incl. `@method` mágico
+      estilo IDE-helper; chamadas via variável ficam pra 3.8, que rastreia o tipo da variável)
 - Teste: inferir corretamente o tipo de variáveis simples
 
 #### 3.8 — Propagação de tipos
-- [ ] Propagar tipos entre atribuições
-- [ ] Propagar tipos por retorno de função
-- [ ] Propagar tipos em cadeias de chamadas
-- [ ] Propagar tipos em propriedades
+- [x] Propagar tipos entre atribuições
+- [x] Propagar tipos por retorno de função
+- [x] Propagar tipos em cadeias de chamadas
+- [x] Propagar tipos em propriedades
 - Teste: uma variável derivada deve manter corretamente o tipo original
 
 #### 3.9 — Hierarquia de tipos
-- [ ] Resolver `extends`
-- [ ] Resolver `implements`
-- [ ] Resolver traits
-- [ ] Resolver herança entre interfaces
-- [ ] Resolver sobrescritas
-- [ ] Resolver aliases e precedência de traits
+- [x] Resolver `extends`
+- [x] Resolver `implements`
+- [x] Resolver traits
+- [x] Resolver herança entre interfaces
+- [x] Resolver sobrescritas
+- [x] Resolver aliases e precedência de traits (`insteadof`/`as`)
 - Teste: recuperar todos os membros herdados de uma classe
 
 #### 3.10 — Stubs do PHP
-- [ ] Carregar os stubs do PHP Core
-- [ ] Indexar classes internas
-- [ ] Indexar funções internas
-- [ ] Indexar constantes internas
-- [ ] Indexar assinaturas de métodos e funções
-- [ ] Indexar tipos de retorno
+- [x] Carregar os stubs do PHP Core (`JetBrains/phpstorm-stubs` como git
+      submodule em `vendor/phpstorm-stubs`)
+- [x] Indexar classes internas
+- [x] Indexar funções internas
+- [x] Indexar constantes internas
+- [x] Indexar assinaturas de métodos e funções
+- [x] Indexar tipos de retorno
 - Teste: resolver corretamente símbolos nativos como `DateTime`, `PDO` e `array_map`
 - Hint: utilizar os stubs oficiais do `JetBrains/phpstorm-stubs` como fonte de verdade para os símbolos nativos do PHP.
 
 #### 3.11 — Autocomplete orientado por tipos
-- [ ] Resolver o tipo da expressão
-- [ ] Resolver a classe correspondente
-- [ ] Sugerir métodos
-- [ ] Sugerir propriedades
-- [ ] Sugerir constantes
-- [ ] Considerar herança
-- [ ] Considerar traits
-- [ ] Considerar interfaces
-- [ ] Respeitar visibilidade
+- [x] Resolver o tipo da expressão
+- [x] Resolver a classe correspondente
+- [x] Sugerir métodos
+- [x] Sugerir propriedades
+- [x] Sugerir constantes (via `Foo::`, na 3.4 — `->` nunca sugere constantes,
+      que no PHP só se acessam por `::`)
+- [x] Considerar herança
+- [x] Considerar traits
+- [x] Considerar interfaces
+- [x] Respeitar visibilidade
 - Teste: `$user->` deve sugerir corretamente membros próprios, herdados e provenientes de traits
 
 **Marco:** autocomplete inteligente baseado em inferência de tipos, considerando herança, interfaces, traits e stubs do PHP.
-
-**Marco:** autocomplete de métodos considerando herança e traits.
 
 ### Fase 4 — Laravel Plugin (essencial)
 

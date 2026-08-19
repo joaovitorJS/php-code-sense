@@ -91,4 +91,33 @@ describe("createDefinitionHandler", () => {
     const postUri = pathToFileURL(`${FIXTURE_ROOT}/app/Models/Post.php`).href;
     expect(result?.uri).toBe(postUri);
   });
+
+  it("resolves `parent::` to the base class declared in a different file", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+    const handler = createDefinitionHandler(index, crossFileIndex);
+
+    const postRepositoryUri = pathToFileURL(`${FIXTURE_ROOT}/app/Support/PostRepository.php`).href;
+    // line 10 (0-based): "        parent::__construct();" — cursor on "parent"
+    const result = handler({ textDocument: { uri: postRepositoryUri }, position: { line: 10, character: 10 } });
+
+    const baseRepositoryUri = pathToFileURL(`${FIXTURE_ROOT}/app/Support/BaseRepository.php`).href;
+    expect(result?.uri).toBe(baseRepositoryUri);
+  });
+
+  it("resolves `new static()` back to its own declaring class", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+    const handler = createDefinitionHandler(index, crossFileIndex);
+
+    const postRepositoryUri = pathToFileURL(`${FIXTURE_ROOT}/app/Support/PostRepository.php`).href;
+    // line 20 (0-based): "        return new static();" — cursor on "static"
+    const result = handler({ textDocument: { uri: postRepositoryUri }, position: { line: 20, character: 20 } });
+
+    expect(result?.uri).toBe(postRepositoryUri);
+  });
 });

@@ -1,0 +1,148 @@
+import { classNameOf, type CrossFileIndex } from "../indexer/crossFileIndex";
+import { resolveBareNameFqn } from "../indexer/nameResolution";
+import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
+import type { IndexedSymbol } from "../indexer/walk";
+
+export interface InheritedMember {
+  symbol: IndexedSymbol;
+  /** The FQN of the class/interface/trait this member actually comes from — `symbol`'s own class for inherited members. */
+  declaringFqn: string;
+}
+
+function memberKey(symbol: IndexedSymbol): string {
+  return `${symbol.kind}:${symbol.name}`;
+}
+
+function ownMembersOf(fileIndex: FileIndex, containerShortName: string | undefined): IndexedSymbol[] {
+  return fileIndex.symbols.filter((symbol) => symbol.containerName === containerShortName && symbol.kind !== "variable");
+}
+
+// A classlike's `extends`/`implements`/trait names are bare and need resolving
+// against *its own* namespace — which may differ from the file's overall one
+// when a file holds several `namespace { ... }` blocks (stub files do this).
+function resolveAncestorFqn(fileIndex: FileIndex, containerSymbol: IndexedSymbol, bareName: string): string {
+  return resolveBareNameFqn({ namespace: containerSymbol.namespace ?? fileIndex.namespace, imports: fileIndex.imports }, bareName);
+}
+
+/**
+ * Fase 3.9: every member (method/property/constant) a class/interface/enum
+ * has access to — its own, plus everything inherited via `extends`,
+ * `implements`, and used traits, walked recursively. On a name+kind
+ * collision, the nearer declaration wins ("resolver sobrescritas"): own
+ * members are collected before ancestors', and closer ancestors before
+ * further ones, so the first one seen for a given key sticks.
+ *
+ * Trait `insteadof`/`as` adaptations are honored (an excluded trait method
+ * is dropped; an alias adds an *additional* entry under the alias name,
+ * without removing the original) — full trait conflict resolution beyond
+ * that (e.g. re-aliasing an alias) isn't attempted.
+ */
+export function getAllMembers(symbolIndex: SymbolIndex, crossFileIndex: CrossFileIndex, fqn: string): InheritedMember[] {
+  const seenFqns = new Set<string>();
+  const seenMemberKeys = new Set<string>();
+  const result: InheritedMember[] = [];
+
+  function addIfNew(symbol: IndexedSymbol, declaringFqn: string): void {
+    const key = memberKey(symbol);
+    if (seenMemberKeys.has(key)) return;
+    seenMemberKeys.add(key);
+    result.push({ symbol, declaringFqn });
+  }
+
+  function visitTrait(traitFqn: string, usingClass: IndexedSymbol): void {
+    const trimmed = traitFqn.replace(/^\\/, "");
+    const targetUri = crossFileIndex.findDeclarationUri(trimmed);
+    const targetFile = targetUri ? symbolIndex.getFileIndex(targetUri) : undefined;
+    if (!targetFile) return;
+
+    const traitShortName = classNameOf(trimmed);
+    const excludedMethods = new Set(
+      (usingClass.traitExclusions ?? []).filter((exclusion) => exclusion.trait === traitShortName).map((exclusion) => exclusion.method),
+    );
+
+    const traitMembers = ownMembersOf(targetFile, traitShortName);
+    for (const member of traitMembers) {
+      if (member.kind === "method" && excludedMethods.has(member.name)) continue;
+      addIfNew(member, trimmed);
+    }
+
+    for (const alias of (usingClass.traitAliases ?? []).filter((entry) => entry.trait === traitShortName)) {
+      const original = traitMembers.find((member) => member.kind === "method" && member.name === alias.method);
+      if (original) addIfNew({ ...original, name: alias.alias }, trimmed);
+    }
+  }
+
+  function visit(currentFqn: string): void {
+    const trimmed = currentFqn.replace(/^\\/, "");
+    if (seenFqns.has(trimmed)) return; // cycle guard — shouldn't happen in valid PHP, but stay defensive
+    seenFqns.add(trimmed);
+
+    const targetUri = crossFileIndex.findDeclarationUri(trimmed);
+    const targetFile = targetUri ? symbolIndex.getFileIndex(targetUri) : undefined;
+    if (!targetFile) return;
+
+    const containerShortName = classNameOf(trimmed);
+    const containerSymbol = targetFile.symbols.find((symbol) => !symbol.containerName && symbol.name === containerShortName);
+    if (!containerSymbol) return;
+
+    for (const member of ownMembersOf(targetFile, containerShortName)) addIfNew(member, trimmed);
+
+    for (const traitName of containerSymbol.traitNames ?? []) {
+      visitTrait(resolveAncestorFqn(targetFile, containerSymbol, traitName), containerSymbol);
+    }
+
+    const ancestorNames = [
+      ...(containerSymbol.extends ? [containerSymbol.extends] : []),
+      ...(containerSymbol.extendsNames ?? []),
+      ...(containerSymbol.implementsNames ?? []),
+    ];
+    for (const ancestorName of ancestorNames) {
+      visit(resolveAncestorFqn(targetFile, containerSymbol, ancestorName));
+    }
+  }
+
+  visit(fqn.replace(/^\\/, ""));
+  return result;
+}
+
+/**
+ * Fase 3.11: is `fqn` the same class as `ancestorFqn`, or does it descend from
+ * it via `extends`/`implements`? Used for visibility ("respeitar
+ * visibilidade"): a `protected` member is reachable from the declaring class
+ * itself or any subclass, not from unrelated code. Traits aren't ancestors in
+ * this sense (a trait's members become the using class's own), so this only
+ * walks `extends`/`implements`.
+ */
+export function isSameOrDescendantOf(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fqn: string,
+  ancestorFqn: string,
+): boolean {
+  const target = ancestorFqn.replace(/^\\/, "");
+  const seen = new Set<string>();
+
+  function visit(currentFqn: string): boolean {
+    const trimmed = currentFqn.replace(/^\\/, "");
+    if (trimmed === target) return true;
+    if (seen.has(trimmed)) return false;
+    seen.add(trimmed);
+
+    const targetUri = crossFileIndex.findDeclarationUri(trimmed);
+    const targetFile = targetUri ? symbolIndex.getFileIndex(targetUri) : undefined;
+    if (!targetFile) return false;
+
+    const containerShortName = classNameOf(trimmed);
+    const containerSymbol = targetFile.symbols.find((symbol) => !symbol.containerName && symbol.name === containerShortName);
+    if (!containerSymbol) return false;
+
+    const ancestorNames = [
+      ...(containerSymbol.extends ? [containerSymbol.extends] : []),
+      ...(containerSymbol.extendsNames ?? []),
+      ...(containerSymbol.implementsNames ?? []),
+    ];
+    return ancestorNames.some((name) => visit(resolveAncestorFqn(targetFile, containerSymbol, name)));
+  }
+
+  return visit(fqn);
+}

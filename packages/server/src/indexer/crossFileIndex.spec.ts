@@ -1,9 +1,10 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "../parser/parseDocument";
-import { CrossFileIndex, resolveReferenceFqn } from "./crossFileIndex";
+import { CrossFileIndex, findSymbolByFqn, resolveReferenceFqn } from "./crossFileIndex";
 import { loadComposerAutoload } from "./composerAutoload";
 import { SymbolIndex } from "./symbolIndex";
+import { indexWorkspace } from "./workspaceIndexer";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -66,6 +67,62 @@ describe("CrossFileIndex", () => {
 
     expect(crossFileIndex.findDeclarationUri("App\\Models\\DoesNotExist")).toBeUndefined();
   });
+
+  it("resolves an interface, trait, or enum reference, not just classes", () => {
+    const symbolIndex = new SymbolIndex();
+    symbolIndex.indexDocument(parseDocument("file:///shape.php", "<?php\nnamespace App;\ninterface Shape {}\n"));
+    symbolIndex.indexDocument(parseDocument("file:///log.php", "<?php\nnamespace App;\ntrait Loggable {}\n"));
+    symbolIndex.indexDocument(parseDocument("file:///status.php", "<?php\nnamespace App;\nenum Status {}\n"));
+
+    const crossFileIndex = new CrossFileIndex("/workspace", symbolIndex, {});
+
+    expect(crossFileIndex.findDeclarationUri("App\\Shape")).toBe("file:///shape.php");
+    expect(crossFileIndex.findDeclarationUri("App\\Loggable")).toBe("file:///log.php");
+    expect(crossFileIndex.findDeclarationUri("App\\Status")).toBe("file:///status.php");
+  });
+});
+
+describe("findSymbolByFqn", () => {
+  it("finds a top-level symbol of any kind by its FQN", () => {
+    const symbolIndex = new SymbolIndex();
+    symbolIndex.indexDocument(parseDocument("file:///a.php", "<?php\nnamespace App\\Models;\nclass Post {}\n"));
+    symbolIndex.indexDocument(
+      parseDocument("file:///b.php", "<?php\nnamespace App\\Models;\nenum PostStatus: string {\n    case Draft = 'draft';\n}\n"),
+    );
+
+    const post = findSymbolByFqn(symbolIndex, "App\\Models\\Post");
+    expect(post?.uri).toBe("file:///a.php");
+    expect(post?.symbol.kind).toBe("class");
+
+    const status = findSymbolByFqn(symbolIndex, "App\\Models\\PostStatus");
+    expect(status?.uri).toBe("file:///b.php");
+    expect(status?.symbol.kind).toBe("enum");
+  });
+
+  it("does not match a member (method/property/constant) by a bare FQN", () => {
+    const symbolIndex = new SymbolIndex();
+    symbolIndex.indexDocument(
+      parseDocument("file:///a.php", "<?php\nnamespace App\\Models;\nclass Post {\n    public function save(): void {}\n}\n"),
+    );
+
+    expect(findSymbolByFqn(symbolIndex, "App\\Models\\Post\\save")).toBeUndefined();
+  });
+
+  it("returns undefined for a FQN nothing declares", () => {
+    const symbolIndex = new SymbolIndex();
+    expect(findSymbolByFqn(symbolIndex, "App\\Models\\DoesNotExist")).toBeUndefined();
+  });
+
+  it("finds symbols of different kinds against the real fixture", () => {
+    const symbolIndex = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, symbolIndex);
+
+    const post = findSymbolByFqn(symbolIndex, "App\\Models\\Post");
+    expect(post?.symbol.kind).toBe("class");
+
+    const status = findSymbolByFqn(symbolIndex, "App\\Models\\PostStatus");
+    expect(status?.symbol.kind).toBe("enum");
+  });
 });
 
 describe("resolveReferenceFqn", () => {
@@ -93,5 +150,47 @@ describe("resolveReferenceFqn", () => {
     const symbolIndex = new SymbolIndex();
     const fileIndex = symbolIndex.indexDocument(parseDocument("file:///a.php", "<?php\nnamespace App;\n"));
     expect(resolveReferenceFqn(fileIndex, "\\Illuminate\\Support\\Str")).toBe("Illuminate\\Support\\Str");
+  });
+
+  it("resolves self/static to the enclosing class's own FQN", () => {
+    const symbolIndex = new SymbolIndex();
+    const fileIndex = symbolIndex.indexDocument(
+      parseDocument("file:///a.php", "<?php\nnamespace App\\Models;\nclass Post {}\n"),
+    );
+    expect(resolveReferenceFqn(fileIndex, "self", "Post")).toBe("App\\Models\\Post");
+    expect(resolveReferenceFqn(fileIndex, "static", "Post")).toBe("App\\Models\\Post");
+  });
+
+  it("resolves parent to the enclosing class's extends target, re-resolved via imports", () => {
+    const symbolIndex = new SymbolIndex();
+    const fileIndex = symbolIndex.indexDocument(
+      parseDocument(
+        "file:///a.php",
+        "<?php\nnamespace App\\Support;\nuse App\\Support\\BaseRepository;\nclass PostRepository extends BaseRepository {}\n",
+      ),
+    );
+    expect(resolveReferenceFqn(fileIndex, "parent", "PostRepository")).toBe("App\\Support\\BaseRepository");
+  });
+
+  it("leaves self/static/parent unresolved (returned as-is) without a containerClassName", () => {
+    const symbolIndex = new SymbolIndex();
+    const fileIndex = symbolIndex.indexDocument(parseDocument("file:///a.php", "<?php\nnamespace App;\n"));
+    expect(resolveReferenceFqn(fileIndex, "self")).toBe("self");
+    expect(resolveReferenceFqn(fileIndex, "parent")).toBe("parent");
+  });
+});
+
+describe("findSymbolByFqn against a file with multiple namespace blocks (regression guard)", () => {
+  it("resolves a class in a global `namespace { }` block correctly even when a later `namespace Sub { }` block follows it", () => {
+    const symbolIndex = new SymbolIndex();
+    symbolIndex.indexDocument(
+      parseDocument(
+        "file:///multi.php",
+        "<?php\nnamespace {\n    class Global1 {}\n}\n\nnamespace Sub {\n    class Scoped {}\n}\n",
+      ),
+    );
+
+    expect(findSymbolByFqn(symbolIndex, "Global1")?.symbol.kind).toBe("class");
+    expect(findSymbolByFqn(symbolIndex, "Sub\\Scoped")?.symbol.kind).toBe("class");
   });
 });

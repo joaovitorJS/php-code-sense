@@ -27,4 +27,24 @@ describe("SymbolIndex against fixtures/minimal-laravel-app", () => {
     const fillable = fileIndex.symbols.find((s) => s.kind === "property" && s.name === "fillable");
     expect(fillable).toBeDefined();
   });
+
+  it("reads Post's IDE-helper style docblock (Fase 3.5)", () => {
+    const uri = `file://${FIXTURE_PATH}`;
+    const source = readFileSync(FIXTURE_PATH, "utf8");
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(uri, source));
+
+    const postClass = fileIndex.symbols.find((s) => s.kind === "class" && s.name === "Post");
+    expect(postClass?.docBlock?.properties).toEqual([
+      { variant: "property", type: "int", name: "$id" },
+      { variant: "property", type: "string", name: "$title" },
+      { variant: "property-read", type: "\\App\\Models\\PostStatus", name: "$status" },
+    ]);
+    expect(postClass?.docBlock?.methods).toEqual([
+      { isStatic: true, returnType: "static", name: "find", params: "int $id" },
+    ]);
+
+    const fillable = fileIndex.symbols.find((s) => s.kind === "property" && s.name === "fillable");
+    expect(fillable?.docBlock?.varType).toBe("string[]");
+  });
 });

@@ -18,12 +18,12 @@ export function createReferencesHandler(index: SymbolIndex) {
     const fileIndex = index.getFileIndex(uri);
     if (!fileIndex) return undefined;
 
-    const fqn = resolveReferenceFqn(fileIndex, hit.name);
+    const fqn = resolveReferenceFqn(fileIndex, hit.name, hit.containerClassName);
     const locations: Location[] = [];
 
     for (const candidate of index.allFileIndexes()) {
       for (const reference of candidate.references) {
-        if (resolveReferenceFqn(candidate, reference.name) === fqn) {
+        if (resolveReferenceFqn(candidate, reference.name, reference.containerClassName) === fqn) {
           locations.push({ uri: candidate.uri, range: reference.range });
         }
       }

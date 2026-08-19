@@ -1,7 +1,7 @@
 import type { Program } from "php-parser";
 import type { Position, Range } from "vscode-languageserver/node";
 import type { ParsedDocument } from "../parser/parseDocument";
-import { walk, type ImportEntry, type IndexedSymbol, type ReferenceEntry, type SymbolKind } from "./walk";
+import { walk, type AssignmentEntry, type ImportEntry, type IndexedSymbol, type ReferenceEntry, type SymbolKind } from "./walk";
 
 export interface FileIndex {
   uri: string;
@@ -10,12 +10,15 @@ export interface FileIndex {
   errors: Program["errors"];
   namespace?: string;
   imports: ImportEntry[];
+  assignments: AssignmentEntry[];
 }
 
 /** What's under the cursor: a name to resolve, whether it came from a reference or a declaration itself. */
 export interface PositionHit {
   name: string;
   range: Range;
+  /** Set when the hit came from a reference — the enclosing class, for resolving `self`/`static`/`parent`. */
+  containerClassName?: string;
 }
 
 function isPositionInRange(position: Position, range: Range): boolean {
@@ -34,8 +37,16 @@ export class SymbolIndex {
   private readonly files = new Map<string, FileIndex>();
 
   indexDocument(parsed: ParsedDocument): FileIndex {
-    const { symbols, references, namespace, imports } = walk(parsed.ast);
-    const fileIndex: FileIndex = { uri: parsed.uri, symbols, references, errors: parsed.errors, namespace, imports };
+    const { symbols, references, namespace, imports, assignments } = walk(parsed.ast);
+    const fileIndex: FileIndex = {
+      uri: parsed.uri,
+      symbols,
+      references,
+      errors: parsed.errors,
+      namespace,
+      imports,
+      assignments,
+    };
     this.files.set(parsed.uri, fileIndex);
     return fileIndex;
   }
@@ -63,11 +74,21 @@ export class SymbolIndex {
     if (!file) return undefined;
 
     const reference = file.references.find((ref) => isPositionInRange(position, ref.range));
-    if (reference) return { name: reference.name, range: reference.range };
+    if (reference) return { name: reference.name, range: reference.range, containerClassName: reference.containerClassName };
 
     const declaration = file.symbols.find((symbol) => isPositionInRange(position, symbol.nameRange));
     if (declaration) return { name: declaration.name, range: declaration.nameRange };
 
     return undefined;
   }
+
+  /** The class/interface/trait/enum whose body range contains `position`, if any — for `self`/`static`/`parent` at a position with no reference yet (e.g. mid-completion). */
+  findEnclosingClassName(uri: string, position: Position): string | undefined {
+    const file = this.files.get(uri);
+    if (!file) return undefined;
+    return file.symbols.find((symbol) => CLASSLIKE_KINDS.includes(symbol.kind) && isPositionInRange(position, symbol.range))
+      ?.name;
+  }
 }
+
+const CLASSLIKE_KINDS: SymbolKind[] = ["class", "interface", "trait", "enum"];

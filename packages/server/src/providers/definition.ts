@@ -7,13 +7,14 @@ function resolveCrossFile(
   crossFileIndex: CrossFileIndex | undefined,
   uri: string,
   name: string,
+  containerClassName: string | undefined,
 ): Location | undefined {
   if (!crossFileIndex) return undefined;
 
   const fileIndex = index.getFileIndex(uri);
   if (!fileIndex) return undefined;
 
-  const fqn = resolveReferenceFqn(fileIndex, name);
+  const fqn = resolveReferenceFqn(fileIndex, name, containerClassName);
   const targetUri = crossFileIndex.findDeclarationUri(fqn);
   if (!targetUri) return undefined;
 
@@ -41,6 +42,6 @@ export function createDefinitionHandler(index: SymbolIndex, crossFileIndex?: Cro
     const sameFileDeclaration = index.findDeclaration(uri, hit.name);
     if (sameFileDeclaration) return { uri, range: sameFileDeclaration.nameRange };
 
-    return resolveCrossFile(index, crossFileIndex, uri, hit.name);
+    return resolveCrossFile(index, crossFileIndex, uri, hit.name, hit.containerClassName);
   };
 }

@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { parseDocBlock } from "./docblock";
+
+describe("parseDocBlock", () => {
+  it("reads @param types, including a union with null", () => {
+    const doc = parseDocBlock("/**\n * @param int $x\n * @param string|null $name\n */");
+    expect(doc.params).toEqual([
+      { name: "$x", type: "int" },
+      { name: "$name", type: "string|null" },
+    ]);
+  });
+
+  it("reads @return with a fully-qualified (backslash-prefixed) type", () => {
+    const doc = parseDocBlock("/**\n * @return \\App\\Models\\Post\n */");
+    expect(doc.returnType).toBe("\\App\\Models\\Post");
+  });
+
+  it("reads @var with a generic-style typed array (PHPStan/Psalm convention)", () => {
+    const doc = parseDocBlock("/**\n * @var array<int, string>\n */");
+    expect(doc.varType).toBe("array<int, string>");
+  });
+
+  it("reads @var with a bracket-style typed array", () => {
+    const doc = parseDocBlock("/** @var string[] */");
+    expect(doc.varType).toBe("string[]");
+  });
+
+  it("reads a nullable type prefix", () => {
+    const doc = parseDocBlock("/**\n * @param ?int $x\n */");
+    expect(doc.params[0]?.type).toBe("?int");
+  });
+
+  it("reads an intersection type", () => {
+    const doc = parseDocBlock("/**\n * @param Countable&ArrayAccess $x\n */");
+    expect(doc.params[0]?.type).toBe("Countable&ArrayAccess");
+  });
+
+  it("reads @property, @property-read, and @property-write (IDE-helper style)", () => {
+    const doc = parseDocBlock(
+      "/**\n * @property int $id\n * @property-read string $name\n * @property-write string $secret\n */",
+    );
+    expect(doc.properties).toEqual([
+      { variant: "property", type: "int", name: "$id" },
+      { variant: "property-read", type: "string", name: "$name" },
+      { variant: "property-write", type: "string", name: "$secret" },
+    ]);
+  });
+
+  it("reads a static @method tag with its raw parameter list", () => {
+    const doc = parseDocBlock("/**\n * @method static self find(int $id)\n */");
+    expect(doc.methods).toEqual([{ isStatic: true, returnType: "self", name: "find", params: "int $id" }]);
+  });
+
+  it("reads a non-static @method tag", () => {
+    const doc = parseDocBlock("/**\n * @method string getName()\n */");
+    expect(doc.methods).toEqual([{ isStatic: false, returnType: "string", name: "getName", params: "" }]);
+  });
+
+  it("returns empty collections for a docblock with no recognized tags", () => {
+    const doc = parseDocBlock("/**\n * Just a description, no tags.\n */");
+    expect(doc).toEqual({ params: [], properties: [], methods: [] });
+  });
+});
