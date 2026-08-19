@@ -85,4 +85,30 @@ describe("SymbolIndex", () => {
     // line 0 (the "<?php" line) is outside any class
     expect(index.findEnclosingClassName(uri, { line: 0, character: 0 })).toBeUndefined();
   });
+
+  it("finds the symbol at a position landing on a magic-string call argument, tagging it with the call's function name", () => {
+    const uri = "file:///routes.php";
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument(uri, "<?php\n$x = route('posts.show');\n"));
+
+    // line 1 (0-based): "$x = route('posts.show');" — inside the quotes
+    const hit = index.findSymbolAtPosition(uri, { line: 1, character: 15 });
+    expect(hit?.name).toBe("posts.show");
+    expect(hit?.callFunctionName).toBe("route");
+    expect(hit?.callArgumentIndex).toBe(0);
+  });
+
+  it("findCallArgumentReferences finds a matching string argument across the whole indexed workspace", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument("file:///web.php", "<?php\nRoute::get('/posts/{id}', fn () => 1)->name('posts.show');\n"),
+    );
+    index.indexDocument(parseDocument("file:///other.php", "<?php\nroute('posts.show');\n"));
+
+    const hits = index.findCallArgumentReferences("name", "posts.show");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.uri).toBe("file:///web.php");
+
+    expect(index.findCallArgumentReferences("name", "no.such.route")).toEqual([]);
+  });
 });

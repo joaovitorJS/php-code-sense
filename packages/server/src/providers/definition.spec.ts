@@ -5,6 +5,7 @@ import { SymbolIndex } from "../indexer/symbolIndex";
 import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
+import { createPluginContext } from "../pluginContext";
 import { createDefinitionHandler } from "./definition";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
@@ -119,5 +120,85 @@ describe("createDefinitionHandler", () => {
     const result = handler({ textDocument: { uri: postRepositoryUri }, position: { line: 20, character: 20 } });
 
     expect(result?.uri).toBe(postRepositoryUri);
+  });
+
+  it("Fase 4: lets a registered plugin override resolution (e.g. a Facade pointing past its own class)", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(URI, "<?php\nnamespace App;\nuse Illuminate\\Support\\Facades\\Route;\nRoute::get('/', fn () => null);\n"),
+    );
+    const targetLocation = { uri: "file:///router.php", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } };
+    const fakePlugin = { name: "fake", resolveSymbol: () => targetLocation };
+
+    const handler = createDefinitionHandler(index, undefined, [fakePlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+    });
+
+    // line 3 (0-based): `Route::get('/', fn () => null);` — cursor on "Route"
+    const result = handler({ textDocument: { uri: URI }, position: { line: 3, character: 2 } });
+    expect(result).toBe(targetLocation);
+  });
+
+  it("Fase 4: falls through to core resolution when no plugin resolves the symbol", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument(URI, "<?php\nfunction bar() {}\nbar();\n"));
+    const passthroughPlugin = { name: "passthrough", resolveSymbol: () => undefined };
+
+    const handler = createDefinitionHandler(index, undefined, [passthroughPlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+    });
+
+    const result = handler({ textDocument: { uri: URI }, position: { line: 2, character: 0 } });
+    expect(result?.uri).toBe(URI);
+  });
+
+  it("Fase 5: dispatches a string-literal call argument to a plugin's resolveMagicString, across the real fixture", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+    const pluginContext = createPluginContext(index, crossFileIndex);
+
+    const fakePlugin = {
+      name: "fake-magic",
+      resolveMagicString: (reference: { functionName: string; value: string }, _from: unknown, context: typeof pluginContext) =>
+        reference.functionName === "name" ? context.findCallArgumentReferences("name", reference.value)[0] : undefined,
+    };
+    const handler = createDefinitionHandler(index, crossFileIndex, [fakePlugin], pluginContext);
+
+    const webUri = pathToFileURL(`${FIXTURE_ROOT}/routes/web.php`).href;
+    // "    ->name('posts.show');" — cursor inside the string
+    const result = handler({ textDocument: { uri: webUri }, position: { line: 10, character: 15 } });
+
+    expect(result?.uri).toBe(webUri);
+  });
+
+  it("Fase 5: a magic-string hit with no recognizing plugin resolves to undefined, skipping core fallback entirely", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument(URI, "<?php\nroute('posts.show');\n"));
+    const passthroughPlugin = { name: "passthrough", resolveMagicString: () => undefined };
+
+    const handler = createDefinitionHandler(index, undefined, [passthroughPlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+    });
+
+    // line 1 (0-based), cursor inside 'posts.show'
+    const result = handler({ textDocument: { uri: URI }, position: { line: 1, character: 10 } });
+    expect(result).toBeUndefined();
   });
 });

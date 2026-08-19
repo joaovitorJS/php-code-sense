@@ -292,20 +292,68 @@ Go to Definition e Find References cross-file.
 
 ### Fase 4 — Laravel Plugin (essencial)
 
-- [ ] Resolver Facades (`Route::`, `DB::`, `Auth::`) para a classe real (via `getFacadeAccessor()`)
-- [ ] Suporte a IDE Helper style (`@method`/`@property`, padrão `barryvdh/laravel-ide-helper`)
-- [ ] Eloquent: reconhecer Models, sugerir campos (via `$fillable`/migrations)
+- [x] Resolver Facades (`Route::`, `DB::`, `Auth::`) para a classe real (via
+      tabela estável de mapeamento — equivalente ao que `getFacadeAccessor()`
+      retornaria, sem precisar avaliar o método estaticamente; resolve o
+      *nome*, mas só chega a um `Location` de verdade se a classe alvo
+      (tipicamente em `vendor/`) estiver indexada)
+- [x] Suporte a IDE Helper style (`@method`/`@property`, padrão
+      `barryvdh/laravel-ide-helper`) — **sem código Laravel-specific**: já
+      funcionava desde a 3.5/3.7/3.11, porque são só docblocks PHP padrão
+- [x] Eloquent: reconhecer Models (via hierarquia, mesmo sem `Model` indexado)
+      e sugerir campos a partir de `$fillable`
 
 **Marco:** autocomplete funcionando em Facades e Models Eloquent.
 
+**Nota de arquitetura:** o hook `registerPlugin` existia desde a Fase 0 mas
+nunca tinha wiring real (`definition.ts`/`completion.ts` não o consultavam, e
+não havia acesso de consulta ao índice pro plugin). A Fase 4 completou essa
+lacuna: `packages/shared` ganhou `PluginContext` (consulta somente-leitura ao
+Symbol Table) e `VirtualMember`; `packages/server` passou a manter um registry
+de plugins de verdade e `definition.ts`/`completion.ts` consultam os hooks
+(`resolveSymbol`/`provideDefinition` antes da resolução core;
+`provideCompletionItems`/`provideVirtualMembers` mesclados no autocomplete).
+Como client/server rodam em processos separados e `server` nunca pode
+importar `laravel-plugin`, o `laravel-plugin` ganhou seu próprio
+`bootstrap.ts` (composition root, único lugar que importa dos dois lados) e
+bundle (`esbuild.config.mjs`) — é esse bundle que o `client` empacota como o
+servidor real; o bundle "puro" de `packages/server` continua existindo,
+separado, sem nenhuma referência a Laravel.
+
 ### Fase 5 — Laravel Plugin (produtividade)
 
-- [ ] `route('nome')` → indexar rotas de `routes/*.php`, ir direto pra definição
-- [ ] `view('nome')` → resolver para arquivo Blade
-- [ ] `config('chave.sub')` → resolver para arquivos em `config/`
-- [ ] `__('chave')` → arquivos de tradução
+- [x] `route('nome')` → indexar rotas de `routes/*.php`, ir direto pra definição
+      (resolve para o `->name('nome')` que registra a rota)
+- [x] `view('nome')` → resolver para arquivo Blade (`resources/views/`, pontos
+      viram subpastas)
+- [x] `config('chave.sub')` → resolver para arquivos em `config/` (resolve pro
+      arquivo; não navega até a chave aninhada)
+- [x] `__('chave')` → arquivos de tradução (`lang/en/` ou, se não existir,
+      `resources/lang/en/`; locale fixo em `en` — não lê `config/app.php`)
 
 **Marco:** funcionalidades "mágicas" do dia a dia Laravel funcionando.
+
+**Nota de arquitetura:** as quatro funcionalidades são a mesma forma de
+recurso — um argumento string literal de uma chamada de função/método que
+aponta pra outro lugar do projeto. Isso expôs uma lacuna real no core: nada
+capturava argumentos string de chamadas como referência navegável. A solução,
+mantendo `packages/server` agnóstico de framework: `walk.ts` passou a capturar
+**genericamente** todo argumento string literal de **qualquer** chamada (seja
+`foo('x')`, `Foo::bar('x')` ou `$foo->bar('x')`), como uma nova
+`ReferenceKind: "string-argument"` guardando o nome curto da chamada (`route`,
+`view`, `name`, etc.) — útil por si só, não é conhecimento de Laravel. Cursor
+em cima da string vira um `PositionHit` com esse nome de função anexado;
+`definition.ts` despacha isso para o hook novo `resolveMagicString` de cada
+plugin registrado **antes** de qualquer fallback core (uma string literal não
+é nome de classe/função, não faz sentido tentar resolver como tal). O
+`PluginContext` ganhou duas queries novas para isso: `findCallArgumentReferences`
+(acha todo `->name('x')` no workspace inteiro — usado por `route()`) e
+`resolveWorkspaceFile` (testa se um caminho relativo à raiz do workspace
+existe em disco — usado por `view()`/`config()`/`__()`, que são só convenção
+de nomes de arquivo, sem precisar indexar `.blade.php` nem avaliar o array de
+`config/*.php`). Toda a interpretação Laravel-specific (`route`/`view`/
+`config`/`__` → onde cada um resolve) vive só em
+`packages/laravel-plugin/src/magicHelpers.ts`.
 
 ### Fase 6 — Blade
 

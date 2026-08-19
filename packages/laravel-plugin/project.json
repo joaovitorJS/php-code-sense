@@ -8,6 +8,13 @@
         "command": "tsc -b packages/laravel-plugin/tsconfig.json"
       }
     },
+    "bundle": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^build"],
+      "options": {
+        "command": "node packages/laravel-plugin/esbuild.config.mjs"
+      }
+    },
     "lint": {
       "executor": "nx:run-commands",
       "options": {

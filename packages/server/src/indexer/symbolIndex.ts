@@ -19,6 +19,9 @@ export interface PositionHit {
   range: Range;
   /** Set when the hit came from a reference — the enclosing class, for resolving `self`/`static`/`parent`. */
   containerClassName?: string;
+  /** Set when the hit is a string-literal call argument (e.g. `route('posts.show')`) — `name` is then the string's own value, not an identifier. */
+  callFunctionName?: string;
+  callArgumentIndex?: number;
 }
 
 function isPositionInRange(position: Position, range: Range): boolean {
@@ -74,12 +77,33 @@ export class SymbolIndex {
     if (!file) return undefined;
 
     const reference = file.references.find((ref) => isPositionInRange(position, ref.range));
-    if (reference) return { name: reference.name, range: reference.range, containerClassName: reference.containerClassName };
+    if (reference) {
+      return {
+        name: reference.name,
+        range: reference.range,
+        containerClassName: reference.containerClassName,
+        callFunctionName: reference.callFunctionName,
+        callArgumentIndex: reference.callArgumentIndex,
+      };
+    }
 
     const declaration = file.symbols.find((symbol) => isPositionInRange(position, symbol.nameRange));
     if (declaration) return { name: declaration.name, range: declaration.nameRange };
 
     return undefined;
+  }
+
+  /** Every string-literal argument named `value`, passed as argument to a call whose short name is `functionName`, across the whole indexed workspace (e.g. every `->name('posts.show')`). */
+  findCallArgumentReferences(functionName: string, value: string): Array<{ uri: string; range: Range }> {
+    const hits: Array<{ uri: string; range: Range }> = [];
+    for (const file of this.files.values()) {
+      for (const ref of file.references) {
+        if (ref.kind === "string-argument" && ref.callFunctionName === functionName && ref.name === value) {
+          hits.push({ uri: file.uri, range: ref.range });
+        }
+      }
+    }
+    return hits;
   }
 
   /** The class/interface/trait/enum whose body range contains `position`, if any — for `self`/`static`/`parent` at a position with no reference yet (e.g. mid-completion). */

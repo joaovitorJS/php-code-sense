@@ -1,7 +1,61 @@
+import type { PluginContext } from "@php-code-sense/shared";
 import { describe, expect, it } from "vitest";
+import { laravelPlugin } from "./index";
 
-describe("laravel-plugin boundary", () => {
-  it("imports through server's public surface without touching internals", async () => {
-    await expect(import("./index")).resolves.toBeDefined();
+function stubContext(overrides: Partial<PluginContext>): PluginContext {
+  return {
+    findClassLocation: () => undefined,
+    isSameOrDescendantOf: () => false,
+    getSuperclassFqn: () => undefined,
+    getPropertyStringArrayValues: () => undefined,
+    findCallArgumentReferences: () => [],
+    resolveWorkspaceFile: () => undefined,
+    ...overrides,
+  };
+}
+
+describe("laravelPlugin", () => {
+  it("declares itself as the laravel plugin", () => {
+    expect(laravelPlugin.name).toBe("laravel");
+  });
+
+  it("resolveSymbol resolves a Facade reference to its real class's location, when indexed", () => {
+    const location = { uri: "file:///router.php", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } };
+    const context = stubContext({
+      findClassLocation: (fqn) => (fqn === "Illuminate\\Routing\\Router" ? location : undefined),
+    });
+
+    const result = laravelPlugin.resolveSymbol?.("Route", { uri: "file:///a.php", line: 0, character: 0 }, context);
+    expect(result).toBe(location);
+  });
+
+  it("resolveSymbol returns undefined for a non-facade reference", () => {
+    const context = stubContext({});
+    expect(laravelPlugin.resolveSymbol?.("Post", { uri: "file:///a.php", line: 0, character: 0 }, context)).toBeUndefined();
+  });
+
+  it("provideVirtualMembers surfaces an Eloquent model's $fillable columns", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      getPropertyStringArrayValues: () => ["title", "body"],
+    });
+
+    expect(laravelPlugin.provideVirtualMembers?.("App\\Models\\Post", context)).toEqual([
+      { name: "title", kind: "property" },
+      { name: "body", kind: "property" },
+    ]);
+  });
+
+  it("resolveMagicString resolves route/view/config/__ helpers", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === "resources/views/welcome.blade.php" ? { uri: "file:///welcome.blade.php", line: 0, character: 0 } : undefined),
+    });
+
+    const result = laravelPlugin.resolveMagicString?.(
+      { functionName: "view", argumentIndex: 0, value: "welcome" },
+      { uri: "file:///a.php", line: 0, character: 0 },
+      context,
+    );
+    expect(result?.uri).toBe("file:///welcome.blade.php");
   });
 });

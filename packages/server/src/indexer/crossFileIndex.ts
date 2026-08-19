@@ -102,6 +102,10 @@ export class CrossFileIndex {
     private readonly autoload: Psr4AutoloadMap,
   ) {}
 
+  getRootPath(): string {
+    return this.rootPath;
+  }
+
   findDeclarationUri(fqn: string): string | undefined {
     const trimmedFqn = fqn.replace(/^\\/, "");
     return findIndexedDeclarationUri(this.symbolIndex, trimmedFqn) ?? this.resolveViaAutoload(trimmedFqn);

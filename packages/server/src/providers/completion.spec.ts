@@ -318,4 +318,70 @@ describe("createCompletionHandler", () => {
     // visibilidade" holding even for a real cross-file, docblock-driven type.
     expect(items.map((i) => i.label)).not.toContain("fillable");
   });
+
+  it("Fase 4: merges a plugin's virtual instance members into `$var->` completion", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///post.php", "<?php\nnamespace App\\Models;\nclass Post {\n    public function save(): void {}\n}\n"));
+    const outerFile = index.indexDocument(
+      parseDocument("file:///caller.php", "<?php\nnamespace App;\nuse App\\Models\\Post;\n$post = new Post();\n$post->\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const fakeEloquentPlugin = {
+      name: "fake-eloquent",
+      provideVirtualMembers: (fqn: string) => (fqn === "App\\Models\\Post" ? [{ name: "title", kind: "property" as const, type: "string" }] : []),
+    };
+
+    const handler = createCompletionHandler(index, () => "$post->", crossFileIndex, [fakeEloquentPlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+    });
+    const items = handler({ textDocument: { uri: outerFile.uri }, position: { line: 4, character: "$post->".length } });
+
+    expect(items.map((i) => i.label).sort()).toEqual(["save", "title"]);
+  });
+
+  it("Fase 4: merges a plugin's virtual static members into `Foo::` completion", () => {
+    const index = new SymbolIndex();
+    const source = ["<?php", "namespace App;", "class Post {}", "Post::"].join("\n");
+    index.indexDocument(parseDocument(URI, source));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const fakePlugin = {
+      name: "fake",
+      provideVirtualMembers: () => [{ name: "STATUS_DRAFT", kind: "property" as const, isStatic: true, type: "string" }],
+    };
+
+    const lines = source.split("\n");
+    const handler = createCompletionHandler(index, () => lines[3], crossFileIndex, [fakePlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+    });
+    const items = handler({ textDocument: { uri: URI }, position: { line: 3, character: lines[3].length } });
+
+    expect(items.map((i) => i.label)).toEqual(["STATUS_DRAFT"]);
+  });
+
+  it("Fase 4: a plugin's provideCompletionItems is appended regardless of context", () => {
+    const index = new SymbolIndex();
+    const fakePlugin = { name: "fake", provideCompletionItems: () => [{ label: "route-name", kind: 1 }] };
+
+    const handler = createCompletionHandler(index, () => "$x = 1;", undefined, [fakePlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+    });
+    const items = handler({ textDocument: { uri: URI }, position: { line: 0, character: 0 } });
+
+    expect(items.map((i) => i.label)).toContain("route-name");
+  });
 });

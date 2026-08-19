@@ -5,7 +5,7 @@ import { resolveBareNameFqn } from "./nameResolution";
 import { parseType, type PhpType } from "../types/phpType";
 
 export type SymbolKind = "class" | "interface" | "trait" | "enum" | "function" | "method" | "property" | "constant" | "variable";
-export type ReferenceKind = "call" | "name" | "variable";
+export type ReferenceKind = "call" | "name" | "variable" | "string-argument";
 
 export interface SymbolModifiers {
   visibility?: "public" | "protected" | "private";
@@ -57,6 +57,8 @@ export interface IndexedSymbol {
   returnType?: PhpType;
   /** Fase 3.7 — for `kind: "property"`: native type-hint, falling back to the statement's `@var`. */
   propertyType?: PhpType;
+  /** Fase 4 — for `kind: "property"`: the literal values, when initialized to a plain array of string literals (e.g. `protected $fillable = ['title', 'body'];`). `undefined` if there's no initializer, or it's anything else. Framework-agnostic capture — a Laravel plugin decides what `$fillable`/`$hidden`/etc. *mean*. */
+  arrayLiteralValues?: string[];
   /** Fase 3.9 — for `kind: "class" | "enum"`: bare (unresolved) interface names in its `implements` clause. */
   implementsNames?: string[];
   /** Fase 3.9 — for `kind: "interface"`: bare (unresolved) names in its (possibly multiple) `extends` clause. */
@@ -70,11 +72,23 @@ export interface IndexedSymbol {
 }
 
 export interface ReferenceEntry {
+  /** For `kind: "string-argument"` — the string literal's own value, not an identifier name. */
   name: string;
   range: Range;
   kind: ReferenceKind;
   /** The class/interface/trait/enum lexically enclosing this reference, if any — what `self`/`static`/`parent` resolve against. */
   containerClassName?: string;
+  /**
+   * Only for `kind: "string-argument"` — the short name of the function/method
+   * this string was passed to (e.g. `"route"` for `route('posts.show')`, or
+   * `"name"` for `Route::get(...)->name('posts.show')`), and its 0-based
+   * position among that call's arguments. Framework-agnostic capture: any
+   * call's string-literal arguments are recorded this way; it's up to a
+   * consumer (e.g. `laravel-plugin`) to recognize which function names it
+   * cares about.
+   */
+  callFunctionName?: string;
+  callArgumentIndex?: number;
 }
 
 /** One `use` import: the local name code refers to it by, and the FQN it actually points to. */
@@ -202,6 +216,21 @@ function docBlockOf(node: AnyNode): DocBlock | undefined {
   const last: unknown = comments[comments.length - 1];
   if (!isNode(last) || last.kind !== "commentblock" || typeof last.value !== "string") return undefined;
   return parseDocBlock(last.value);
+}
+
+// `['title', 'body']` → ["title", "body"]; `undefined` for anything not a
+// plain array of string literals (a key, a non-string entry, a variable, ...).
+function stringArrayLiteralOf(node: unknown): string[] | undefined {
+  if (!isNode(node) || node.kind !== "array" || !Array.isArray(node.items)) return undefined;
+
+  const values: string[] = [];
+  for (const item of node.items) {
+    if (!isNode(item) || item.kind !== "entry" || item.key !== null) return undefined;
+    const value = item.value;
+    if (!isNode(value) || value.kind !== "string" || typeof value.value !== "string") return undefined;
+    values.push(value.value);
+  }
+  return values;
 }
 
 function functionSignature(name: string, node: AnyNode, kind: "function" | "method"): string {
@@ -478,9 +507,36 @@ export function walk(program: Program): WalkResult {
         modifiers,
         docBlock,
         propertyType,
+        arrayLiteralValues: stringArrayLiteralOf(node.value),
       });
     }
     visitNode(node.value, containerName);
+  }
+
+  /** The call's own short name regardless of callee shape: `bar(...)` → "bar", `Post::find(...)` → "find", `$x->name(...)` → "name". */
+  function calleeShortName(callee: unknown): string | undefined {
+    if (!isNode(callee)) return undefined;
+    if (callee.kind === "name") return nodeName(callee);
+    if (callee.kind === "staticlookup" || callee.kind === "propertylookup") {
+      return isNode(callee.offset) ? nodeName(callee.offset) : undefined;
+    }
+    return undefined;
+  }
+
+  function captureStringArguments(functionName: string, args: unknown): void {
+    if (!Array.isArray(args)) return;
+    args.forEach((arg, index) => {
+      if (isNode(arg) && arg.kind === "string" && typeof arg.value === "string" && arg.loc) {
+        references.push({
+          name: arg.value,
+          range: toRange(arg.loc),
+          kind: "string-argument",
+          containerClassName: currentClassName,
+          callFunctionName: functionName,
+          callArgumentIndex: index,
+        });
+      }
+    });
   }
 
   function visitCall(node: AnyNode, containerName: string | undefined): void {
@@ -494,6 +550,8 @@ export function walk(program: Program): WalkResult {
       // "name" case below picks up the class name nested inside (e.g. a staticlookup's `.what`).
       visitNode(callee, containerName);
     }
+    const shortName = calleeShortName(callee);
+    if (shortName) captureStringArguments(shortName, node.arguments);
     visitChildren(node.arguments, containerName);
   }
 

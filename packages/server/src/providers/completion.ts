@@ -1,9 +1,30 @@
+import type { FrameworkPlugin, PluginContext, VirtualMember } from "@php-code-sense/shared";
 import { CompletionItemKind, type CompletionItem, type CompletionParams, type Position } from "vscode-languageserver/node";
 import { CLASSLIKE_KINDS, classNameOf, fqnOf, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { SymbolIndex } from "../indexer/symbolIndex";
 import type { IndexedSymbol, SymbolKind } from "../indexer/walk";
 import { getAllMembers, isSameOrDescendantOf } from "../types/hierarchy";
 import { inferVariableTypeAtPosition } from "../types/propagation";
+
+function virtualMemberCompletionItem(member: VirtualMember, declaringFqn: string): CompletionItem {
+  return {
+    label: member.name,
+    kind: member.kind === "method" ? CompletionItemKind.Method : CompletionItemKind.Property,
+    detail: member.type ? `${declaringFqn}->${member.name}: ${member.type}` : `${declaringFqn}->${member.name}`,
+    insertText: member.name,
+  };
+}
+
+/** Every registered plugin's virtual members for `fqn`, static-ness already filtered. */
+function virtualMembersOf(
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
+  fqn: string,
+  wantStatic: boolean,
+): VirtualMember[] {
+  if (!pluginContext) return [];
+  return plugins.flatMap((plugin) => plugin.provideVirtualMembers?.(fqn, pluginContext) ?? []).filter((member) => Boolean(member.isStatic) === wantStatic);
+}
 
 type CompletionContextKind =
   | "new"
@@ -143,6 +164,8 @@ function suggestStaticMembers(
   position: Position,
   className: string,
   partial: string,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
 ): CompletionItem[] {
   if (!crossFileIndex) return [];
 
@@ -153,7 +176,12 @@ function suggestStaticMembers(
   const fqn = resolveReferenceFqn(fileIndex, className, containerClassName);
   const targetUri = crossFileIndex.findDeclarationUri(fqn);
   const targetFile = targetUri ? index.getFileIndex(targetUri) : undefined;
-  if (!targetFile) return [];
+
+  const virtualItems = virtualMembersOf(plugins, pluginContext, fqn, true)
+    .filter((member) => startsWithCaseInsensitive(member.name, partial))
+    .map((member) => virtualMemberCompletionItem(member, fqn));
+
+  if (!targetFile) return virtualItems;
 
   const containerShortName = classNameOf(fqn);
   const containerSymbol = targetFile.symbols.find(
@@ -161,7 +189,7 @@ function suggestStaticMembers(
   );
   const containerIsEnum = containerSymbol?.kind === "enum";
 
-  return targetFile.symbols
+  const coreItems = targetFile.symbols
     .filter((symbol) => symbol.containerName === containerShortName && isStaticMember(symbol))
     .filter((symbol) => startsWithCaseInsensitive(symbol.name, partial))
     .map((symbol) => ({
@@ -170,6 +198,8 @@ function suggestStaticMembers(
       detail: symbol.signature ?? `${containerShortName}::${symbol.name}`,
       insertText: symbol.name,
     }));
+
+  return [...coreItems, ...virtualItems];
 }
 
 function instanceMemberCompletionKind(symbol: IndexedSymbol): CompletionItemKind {
@@ -203,6 +233,8 @@ function suggestInstanceMembers(
   position: Position,
   variableName: string,
   partial: string,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
 ): CompletionItem[] {
   if (!crossFileIndex) return [];
 
@@ -215,7 +247,7 @@ function suggestInstanceMembers(
 
   const currentClassFqn = containerClassName ? resolveReferenceFqn(fileIndex, containerClassName) : undefined;
 
-  return getAllMembers(index, crossFileIndex, receiverType.name)
+  const coreItems = getAllMembers(index, crossFileIndex, receiverType.name)
     .filter(({ symbol }) => (symbol.kind === "method" || symbol.kind === "property") && symbol.modifiers?.isStatic !== true)
     .filter(({ symbol, declaringFqn }) => isVisibleFrom(index, crossFileIndex, declaringFqn, symbol.modifiers?.visibility, currentClassFqn))
     .filter(({ symbol }) => startsWithCaseInsensitive(symbol.name, partial))
@@ -225,6 +257,15 @@ function suggestInstanceMembers(
       detail: symbol.signature ?? `${declaringFqn}->${symbol.name}`,
       insertText: symbol.name,
     }));
+
+  // Virtual members (e.g. Eloquent's $fillable-derived attributes) are always
+  // treated as accessible — matching how they actually behave at runtime
+  // (PHP magic `__get`/`__set`, not a real declared member with visibility).
+  const virtualItems = virtualMembersOf(plugins, pluginContext, receiverType.name, false)
+    .filter((member) => startsWithCaseInsensitive(member.name, partial))
+    .map((member) => virtualMemberCompletionItem(member, receiverType.name));
+
+  return [...coreItems, ...virtualItems];
 }
 
 /**
@@ -238,55 +279,80 @@ export function createCompletionHandler(
   index: SymbolIndex,
   getLineText: (uri: string, line: number) => string | undefined,
   crossFileIndex?: CrossFileIndex,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
 ) {
   return (params: CompletionParams): CompletionItem[] => {
     const rawLine = getLineText(params.textDocument.uri, params.position.line) ?? "";
     const linePrefix = rawLine.slice(0, params.position.character);
     const context = detectContext(rawLine, linePrefix);
 
+    // Fase 4: a plugin can contribute completions of its own regardless of
+    // which core context matched (e.g. Laravel's `route('name')` string
+    // literal — Fase 5, not implemented yet, but the hook already stands).
+    const pluginItems = pluginContext
+      ? plugins.flatMap((plugin) => plugin.provideCompletionItems?.(params.textDocument.uri, params.position, pluginContext) ?? [])
+      : [];
+
     if (context.kind === "static-access") {
-      return suggestStaticMembers(
-        index,
-        crossFileIndex,
-        params.textDocument.uri,
-        params.position,
-        context.className ?? "",
-        context.partial,
-      );
+      return [
+        ...suggestStaticMembers(
+          index,
+          crossFileIndex,
+          params.textDocument.uri,
+          params.position,
+          context.className ?? "",
+          context.partial,
+          plugins,
+          pluginContext,
+        ),
+        ...pluginItems,
+      ];
     }
 
     if (context.kind === "instance-access") {
-      return suggestInstanceMembers(
-        index,
-        crossFileIndex,
-        params.textDocument.uri,
-        params.position,
-        context.variableName ?? "",
-        context.partial,
-      );
+      return [
+        ...suggestInstanceMembers(
+          index,
+          crossFileIndex,
+          params.textDocument.uri,
+          params.position,
+          context.variableName ?? "",
+          context.partial,
+          plugins,
+          pluginContext,
+        ),
+        ...pluginItems,
+      ];
     }
 
     if (context.kind === "use-import") {
-      return collectTopLevelSymbols(index, ["class", "interface", "trait", "enum"])
-        .filter((entry) => startsWithCaseInsensitive(entry.fqn, context.partial))
-        .map((entry) => ({
-          label: shortNameOf(entry.fqn),
-          kind: toCompletionItemKind(entry.symbol.kind),
-          detail: entry.fqn,
-          insertText: entry.fqn,
-        }));
+      return [
+        ...collectTopLevelSymbols(index, ["class", "interface", "trait", "enum"])
+          .filter((entry) => startsWithCaseInsensitive(entry.fqn, context.partial))
+          .map((entry) => ({
+            label: shortNameOf(entry.fqn),
+            kind: toCompletionItemKind(entry.symbol.kind),
+            detail: entry.fqn,
+            insertText: entry.fqn,
+          })),
+        ...pluginItems,
+      ];
     }
 
     const kinds = KINDS_BY_CONTEXT[context.kind];
     const partialShortName = shortNameOf(context.partial);
 
-    return collectTopLevelSymbols(index, kinds)
-      .filter((entry) => startsWithCaseInsensitive(entry.symbol.name, partialShortName))
-      .map((entry) => ({
-        label: entry.symbol.name,
-        kind: toCompletionItemKind(entry.symbol.kind),
-        detail: entry.fqn,
-        insertText: entry.symbol.name,
-      }));
+    return [
+      ...collectTopLevelSymbols(index, kinds)
+        .filter((entry) => startsWithCaseInsensitive(entry.symbol.name, partialShortName))
+        .map((entry) => ({
+          label: entry.symbol.name,
+          kind: toCompletionItemKind(entry.symbol.kind),
+          detail: entry.fqn,
+          insertText: entry.symbol.name,
+        })),
+      ...pluginItems,
+    ];
   };
 }

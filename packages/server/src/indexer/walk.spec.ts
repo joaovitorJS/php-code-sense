@@ -483,4 +483,59 @@ describe("walk", () => {
     const scoped = symbols.find((s) => s.name === "Scoped");
     expect(scoped?.namespace).toBe("Sub");
   });
+
+  it("captures a property's literal array-of-strings value (e.g. Eloquent's $fillable)", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass Post {\n    protected $fillable = ['title', 'body'];\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const fillable = symbols.find((s) => s.name === "fillable");
+    expect(fillable?.arrayLiteralValues).toEqual(["title", "body"]);
+  });
+
+  it("leaves arrayLiteralValues undefined for a non-string-literal array, a keyed array, or no initializer", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n    protected $mixed = ['title', 5];\n    protected $keyed = ['a' => 'b'];\n    protected $none;\n}\n",
+    );
+    const { symbols } = walk(ast);
+    expect(symbols.find((s) => s.name === "mixed")?.arrayLiteralValues).toBeUndefined();
+    expect(symbols.find((s) => s.name === "keyed")?.arrayLiteralValues).toBeUndefined();
+    expect(symbols.find((s) => s.name === "none")?.arrayLiteralValues).toBeUndefined();
+  });
+
+  it("captures a string-literal argument to a plain function call as a string-argument reference", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\n$x = route('posts.show');\n");
+    const { references } = walk(ast);
+
+    const ref = references.find((r) => r.kind === "string-argument" && r.name === "posts.show");
+    expect(ref?.callFunctionName).toBe("route");
+    expect(ref?.callArgumentIndex).toBe(0);
+  });
+
+  it("captures a string-literal argument to a chained method call (e.g. Route::get(...)->name(...))", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nRoute::get('/posts/{id}', [PostController::class, 'show'])->name('posts.show');\n",
+    );
+    const { references } = walk(ast);
+
+    const nameRef = references.find((r) => r.kind === "string-argument" && r.callFunctionName === "name");
+    expect(nameRef?.name).toBe("posts.show");
+    expect(nameRef?.callArgumentIndex).toBe(0);
+
+    // the inner Route::get(...) call's own string argument is captured too, tagged with "get".
+    const getRef = references.find((r) => r.kind === "string-argument" && r.callFunctionName === "get");
+    expect(getRef?.name).toBe("/posts/{id}");
+  });
+
+  it("does not capture a non-string argument as a string-argument reference", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nconfig('app.debug', true);\n");
+    const { references } = walk(ast);
+
+    const stringArgs = references.filter((r) => r.kind === "string-argument" && r.callFunctionName === "config");
+    expect(stringArgs).toHaveLength(1);
+    expect(stringArgs[0]?.name).toBe("app.debug");
+  });
 });

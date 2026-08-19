@@ -1,10 +1,25 @@
-import type { FrameworkPlugin } from "@php-code-sense/shared";
-import { registerPlugin } from "@php-code-sense/server/public";
+import type { FrameworkPlugin, Location, PluginContext, SymbolLocation } from "@php-code-sense/shared";
+import { resolveFacadeTargetClass } from "./facades";
+import { provideEloquentVirtualMembers } from "./eloquent";
+import { resolveLaravelMagicString } from "./magicHelpers";
 
-// Proves the import boundary compiles through server's public surface only —
-// this file must never be able to resolve `@php-code-sense/server/src/internal/*`.
-const laravelPlugin: FrameworkPlugin = {
+function resolveFacadeSymbol(reference: string, _from: SymbolLocation, context: PluginContext): Location | undefined {
+  const targetFqn = resolveFacadeTargetClass(reference);
+  return targetFqn ? context.findClassLocation(targetFqn) : undefined;
+}
+
+/**
+ * Fase 4: the actual Laravel plugin — Facade resolution (4.1) and Eloquent
+ * `$fillable` attributes (4.3). 4.2 (IDE-helper `@method`/`@property`
+ * docblocks) needed no Laravel-specific code at all: those are just standard
+ * PHP docblock tags, already handled by the framework-agnostic core (3.5/3.7/3.11).
+ *
+ * Fase 5: `route`/`view`/`config`/`__` magic-string resolution, via the core's
+ * generic string-literal-call-argument capture (`resolveMagicString`).
+ */
+export const laravelPlugin: FrameworkPlugin = {
   name: "laravel",
+  resolveSymbol: resolveFacadeSymbol,
+  provideVirtualMembers: provideEloquentVirtualMembers,
+  resolveMagicString: resolveLaravelMagicString,
 };
-
-registerPlugin(laravelPlugin);
