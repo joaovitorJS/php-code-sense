@@ -20,7 +20,10 @@ import { createHoverHandler } from "./providers/hover";
 import { createReferencesHandler } from "./providers/references";
 import { createCompletionHandler } from "./providers/completion";
 import { computeDiagnostics } from "./providers/diagnostics";
-import { createPrepareRenameHandler, createRenameHandler } from "./providers/rename";
+import {
+  createPrepareRenameHandler,
+  createRenameHandler,
+} from "./providers/rename";
 import { createCodeActionHandler } from "./providers/codeActions";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { getRegisteredPlugins } from "./pluginRegistry";
@@ -46,9 +49,10 @@ export function startServer(): void {
   let crossFileIndex: CrossFileIndex | undefined;
 
   connection.onInitialize((params: InitializeParams): InitializeResult => {
-    workspaceRoots = (params.workspaceFolders ?? (params.rootUri ? [{ uri: params.rootUri }] : [])).map((folder) =>
-      fileURLToPath(folder.uri),
-    );
+    workspaceRoots = (
+      params.workspaceFolders ??
+      (params.rootUri ? [{ uri: params.rootUri }] : [])
+    ).map((folder) => fileURLToPath(folder.uri));
 
     return {
       capabilities: {
@@ -56,7 +60,7 @@ export function startServer(): void {
         hoverProvider: true,
         definitionProvider: true,
         referencesProvider: true,
-        completionProvider: { triggerCharacters: ["\\"] },
+        completionProvider: { triggerCharacters: ["\\", ">"] },
         renameProvider: { prepareProvider: true },
         codeActionProvider: true,
       },
@@ -78,11 +82,18 @@ export function startServer(): void {
     try {
       loadPhpCoreStubs(STUBS_ROOT, symbolIndex);
     } catch (error) {
-      connection.console.warn(`Fase 3.10: could not load PHP core stubs from ${STUBS_ROOT}: ${error}`);
+      connection.console.warn(
+        `Fase 3.10: could not load PHP core stubs from ${STUBS_ROOT}: ${error}`,
+      );
     }
 
     const [primaryRoot] = workspaceRoots;
-    if (primaryRoot) crossFileIndex = new CrossFileIndex(primaryRoot, symbolIndex, loadComposerAutoload(primaryRoot));
+    if (primaryRoot)
+      crossFileIndex = new CrossFileIndex(
+        primaryRoot,
+        symbolIndex,
+        loadComposerAutoload(primaryRoot),
+      );
   });
 
   // Fase 7.1/7.2: pushed after every (re)index — not requested by the client,
@@ -91,7 +102,16 @@ export function startServer(): void {
     const fileIndex = symbolIndex.getFileIndex(uri);
     if (!fileIndex) return;
     const { plugins, pluginContext } = activePlugins();
-    connection.sendDiagnostics({ uri, diagnostics: computeDiagnostics(symbolIndex, crossFileIndex, fileIndex, plugins, pluginContext) });
+    connection.sendDiagnostics({
+      uri,
+      diagnostics: computeDiagnostics(
+        symbolIndex,
+        crossFileIndex,
+        fileIndex,
+        plugins,
+        pluginContext,
+      ),
+    });
   }
 
   function reindex(document: TextDocument): void {
@@ -120,7 +140,10 @@ export function startServer(): void {
   // and this stays cheap (no snapshotting, just closures over already-built state).
   function activePlugins() {
     const plugins = getRegisteredPlugins();
-    const pluginContext = plugins.length > 0 && crossFileIndex ? createPluginContext(symbolIndex, crossFileIndex, getDocumentText) : undefined;
+    const pluginContext =
+      plugins.length > 0 && crossFileIndex
+        ? createPluginContext(symbolIndex, crossFileIndex, getDocumentText)
+        : undefined;
     return { plugins, pluginContext };
   }
 
@@ -133,16 +156,35 @@ export function startServer(): void {
 
   connection.onDefinition((params) => {
     const { plugins, pluginContext } = activePlugins();
-    return createDefinitionHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+    return createDefinitionHandler(
+      symbolIndex,
+      crossFileIndex,
+      plugins,
+      pluginContext,
+    )(params);
   });
   connection.onHover(createHoverHandler(symbolIndex));
-  connection.onReferences((params) => createReferencesHandler(symbolIndex)(params));
-  connection.onPrepareRename((params) => createPrepareRenameHandler(symbolIndex)(params));
-  connection.onRenameRequest((params) => createRenameHandler(symbolIndex)(params));
-  connection.onCodeAction((params) => createCodeActionHandler(symbolIndex)(params));
+  connection.onReferences((params) =>
+    createReferencesHandler(symbolIndex)(params),
+  );
+  connection.onPrepareRename((params) =>
+    createPrepareRenameHandler(symbolIndex)(params),
+  );
+  connection.onRenameRequest((params) =>
+    createRenameHandler(symbolIndex)(params),
+  );
+  connection.onCodeAction((params) =>
+    createCodeActionHandler(symbolIndex)(params),
+  );
   connection.onCompletion((params) => {
     const { plugins, pluginContext } = activePlugins();
-    return createCompletionHandler(symbolIndex, getLineText, crossFileIndex, plugins, pluginContext)(params);
+    return createCompletionHandler(
+      symbolIndex,
+      getLineText,
+      crossFileIndex,
+      plugins,
+      pluginContext,
+    )(params);
   });
 
   documents.listen(connection);
