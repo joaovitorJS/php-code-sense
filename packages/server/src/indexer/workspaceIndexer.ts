@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import ignore from "ignore";
+import { type CacheEntry, computeFileHash, isCacheEntryFresh } from "../cache/diskCache";
 import { parseDocument } from "../parser/parseDocument";
 import type { SymbolIndex } from "./symbolIndex";
 
@@ -65,4 +66,78 @@ export function indexWorkspace(rootPath: string, symbolIndex: SymbolIndex): void
     const text = readFileSync(filePath, "utf8");
     symbolIndex.indexDocument(parseDocument(uri, text));
   }
+}
+
+export interface IndexWorkspaceOptions {
+  /** A previously-persisted cache (Fase 8) — reused per file when still fresh, instead of reparsing. */
+  cache?: Map<string, CacheEntry>;
+  /** Called once per file that ends up indexed (cache-hit or freshly parsed), with the entry that should be persisted for next time. */
+  onCacheEntry?: (uri: string, entry: CacheEntry) => void;
+  onProgress?: (done: number, total: number) => void;
+  /** How many files to process before yielding the event loop. */
+  batchSize?: number;
+}
+
+const DEFAULT_BATCH_SIZE = 25;
+
+/**
+ * Fase 8: same building blocks as `indexWorkspace` (`findPhpFiles`, `parseDocument`,
+ * `symbolIndex.indexDocument`) — just async and batched, so a large workspace's
+ * initial scan doesn't block the single-threaded server from answering any LSP
+ * request until it's 100% done. Kept as a separate function rather than making
+ * `indexWorkspace` itself async: that function is called synchronously from ~20
+ * existing test call-sites, and this stays purely additive for production boot.
+ *
+ * Each file is resolved independently (own try/catch) — one unreadable/removed
+ * file (a real possibility once a scan spans real wall-clock time) doesn't abort
+ * the whole scan, it's just skipped.
+ */
+export async function indexWorkspaceInBackground(
+  rootPath: string,
+  symbolIndex: SymbolIndex,
+  options: IndexWorkspaceOptions = {},
+): Promise<{ fileCount: number; cacheHits: number }> {
+  const { cache, onCacheEntry, onProgress, batchSize = DEFAULT_BATCH_SIZE } = options;
+  const filePaths = findPhpFiles(rootPath);
+  let cacheHits = 0;
+
+  for (let i = 0; i < filePaths.length; i++) {
+    const filePath = filePaths[i]!;
+    const uri = pathToFileURL(filePath).href;
+
+    try {
+      const stat = statSync(filePath);
+      const cached = cache?.get(uri);
+
+      if (isCacheEntryFresh(cached, stat)) {
+        // Layer 1: size + mtime already match — trust it without even reading the file.
+        symbolIndex.restoreFileIndex(cached!.fileIndex);
+        onCacheEntry?.(uri, cached!);
+        cacheHits++;
+      } else {
+        const text = readFileSync(filePath, "utf8");
+        const hash = computeFileHash(text);
+
+        if (cached && cached.hash === hash) {
+          // Layer 2: mtime changed (e.g. `git checkout`) but the content didn't — still a cache hit.
+          symbolIndex.restoreFileIndex(cached.fileIndex);
+          onCacheEntry?.(uri, { ...cached, size: stat.size, mtimeMs: stat.mtimeMs });
+          cacheHits++;
+        } else {
+          const fileIndex = symbolIndex.indexDocument(parseDocument(uri, text));
+          onCacheEntry?.(uri, { size: stat.size, mtimeMs: stat.mtimeMs, hash, fileIndex });
+        }
+      }
+    } catch {
+      // File vanished/became unreadable mid-scan — skip it, don't abort the whole workspace.
+    }
+
+    onProgress?.(i + 1, filePaths.length);
+
+    if ((i + 1) % batchSize === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  return { fileCount: filePaths.length, cacheHits };
 }

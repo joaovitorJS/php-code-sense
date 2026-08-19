@@ -58,6 +58,11 @@ export class SymbolIndex {
     this.files.delete(uri);
   }
 
+  /** Injects an already-built `FileIndex` (e.g. restored from the disk cache) without re-running `walk()` — otherwise identical to `indexDocument`'s own bookkeeping. */
+  restoreFileIndex(fileIndex: FileIndex): void {
+    this.files.set(fileIndex.uri, fileIndex);
+  }
+
   getFileIndex(uri: string): FileIndex | undefined {
     return this.files.get(uri);
   }

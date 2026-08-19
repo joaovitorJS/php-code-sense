@@ -18,7 +18,22 @@
         "command": "php-code-sense.restartServer",
         "title": "PHP Code Sense: Restart Language Server"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "PHP Code Sense",
+      "properties": {
+        "phpCodeSense.cache.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Cacheia o índice de símbolos em disco entre sessões, para acelerar a reabertura de projetos grandes (requer 'PHP Code Sense: Restart Language Server' para aplicar)."
+        },
+        "phpCodeSense.telemetry.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Loga tempos de indexação no Output do language server, para diagnosticar lentidão em projetos grandes (requer 'PHP Code Sense: Restart Language Server' para aplicar)."
+        }
+      }
+    }
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

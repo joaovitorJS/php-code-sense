@@ -450,10 +450,54 @@ antes do `}` de fechamento da classe.
 
 ### Fase 8 — Performance e robustez
 
-- [ ] Parsing incremental
-- [ ] Cache em disco entre sessões
-- [ ] Indexação em background sem travar a digitação
-- [ ] Telemetria opcional para identificar gargalos em projetos grandes
+- [x] Parsing incremental
+- [x] Cache em disco entre sessões
+- [x] Indexação em background sem travar a digitação
+- [x] Telemetria opcional para identificar gargalos em projetos grandes
+
+**Marco:** o servidor não bloqueia mais o event loop inteiro reindexando a
+cada tecla nem escaneando o workspace inteiro de forma síncrona no boot; uma
+sessão pode opcionalmente cachear o índice em disco e logar métricas de
+performance.
+
+**Nota de arquitetura / escopo:** "parsing incremental" não significa reparse
+parcial de AST — `php-parser` (a lib usada) não expõe nenhuma API pra isso, e
+trocar de parser está fora de cogitação sem discussão explícita (regra 3).
+O que resolve a dor real ("não travar a digitação a cada tecla", "não
+reprocessar o workspace inteiro") é: (1) `documents.onDidChangeContent` agora
+passa por um debounce de 200ms por-arquivo (`debounce.ts`) antes de
+reparsear — só `onDidOpen`, que é raro, continua imediato; (2) a varredura
+inicial do workspace (`indexWorkspaceInBackground`, em
+`indexer/workspaceIndexer.ts`) roda em lotes assíncronos, devolvendo o event
+loop periodicamente, com progresso reportado via `$/progress` (primitiva
+nativa do LSP — VSCode já renderiza isso na status bar, nenhuma mudança do
+client foi necessária) — providers podem responder "não encontrado" pra
+símbolos ainda não indexados durante essa janela, um trade-off aceito
+explicitamente, não eliminado; (3) um cache em disco opt-in e versionado
+(`cache/diskCache.ts`, formato JSON, invalidado automaticamente se
+`CACHE_FORMAT_VERSION` mudar) evita reparsear arquivos inalterados entre
+sessões — checagem em duas camadas (tamanho+mtime primeiro, hash do
+conteúdo como fallback, cobrindo o caso comum de `git checkout`/`composer
+install` tocando mtime sem mudar conteúdo).
+
+Ativado via duas novas settings do VSCode (`phpCodeSense.cache.enabled`,
+`phpCodeSense.telemetry.enabled`, ambas `false` por padrão), passadas ao
+server só uma vez no boot via `initializationOptions` do LSP — não há
+reconfiguração dinâmica; o comando `PHP Code Sense: Restart Language Server`,
+que já existia, é o mecanismo de "aplicar mudança de config".
+
+Também corrigido nesta fase, por afetar diretamente performance/robustez:
+`packages/server/src/index.ts` chamava `startServer()` duas vezes no bundle
+empacotado de verdade (`packages/client/dist/server/index.js`) — uma vez via
+`laravel-plugin/src/bootstrap.ts`, outra via um guard `if (require.main ===
+module)` que o bundling do esbuild deixou de fazer sentido (o bundle inteiro
+vira o "módulo principal" quando executado, então o guard, pensado pra só
+disparar quando `index.ts` era rodado sozinho, disparava de novo dentro do
+bundle composto). Cada chamada abria sua própria `connection` na mesma
+stdin/stdout, então todo request/notification do editor real era respondido
+em dobro. Corrigido movendo o auto-start pra um arquivo próprio
+(`standalone.ts`, o novo entry point do build standalone), deixando
+`index.ts` como um módulo puro sem efeito colateral ao ser importado.
 
 ---
 

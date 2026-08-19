@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 
 await build({
-  entryPoints: ["packages/server/src/index.ts"],
+  entryPoints: ["packages/server/src/standalone.ts"],
   bundle: true,
   platform: "node",
   format: "cjs",

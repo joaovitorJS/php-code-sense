@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createConnection,
@@ -11,7 +12,7 @@ import {
 import { TextDocument } from "vscode-languageserver-textdocument";
 import { parseDocument } from "./parser/parseDocument";
 import { SymbolIndex } from "./indexer/symbolIndex";
-import { indexWorkspace } from "./indexer/workspaceIndexer";
+import { indexWorkspaceInBackground } from "./indexer/workspaceIndexer";
 import { loadComposerAutoload } from "./indexer/composerAutoload";
 import { CrossFileIndex } from "./indexer/crossFileIndex";
 import { createDefinitionHandler } from "./providers/definition";
@@ -28,8 +29,15 @@ import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
 import { createPluginContext } from "./pluginContext";
+import { parseInitializationOptions } from "./config";
+import { computeFileHash, loadCache, saveCache, type CacheEntry } from "./cache/diskCache";
+import { createDebouncer } from "./debounce";
+import { createTelemetry } from "./telemetry";
 
 const STUBS_ROOT = resolveStubsRoot(__dirname);
+
+/** How long to wait after the last keystroke in a file before reparsing it (Fase 8) — coalesces a burst of rapid edits into a single reparse+diagnostics pass instead of one per keystroke. */
+const REINDEX_DEBOUNCE_MS = 200;
 
 /**
  * Starts the language server. Framework plugins (e.g. Laravel) must already be
@@ -45,12 +53,29 @@ export function startServer(): void {
 
   let workspaceRoots: string[] = [];
   let crossFileIndex: CrossFileIndex | undefined;
+  let config = parseInitializationOptions(undefined);
+  let telemetry = createTelemetry(connection, false);
+  let cache = new Map<string, CacheEntry>();
+  let cacheFilePath: string | undefined;
+
+  // Fase 8: drops any cache entry for a URI `symbolIndex` no longer knows
+  // about (deleted from the workspace since it was last cached) before
+  // writing — otherwise the persisted cache only ever grows.
+  function pruneAndSaveCache(): void {
+    if (!cacheFilePath) return;
+    const knownUris = new Set(symbolIndex.allFileIndexes().map((f) => f.uri));
+    for (const uri of cache.keys()) if (!knownUris.has(uri)) cache.delete(uri);
+    saveCache(cacheFilePath, cache);
+  }
 
   connection.onInitialize((params: InitializeParams): InitializeResult => {
     workspaceRoots = (
       params.workspaceFolders ??
       (params.rootUri ? [{ uri: params.rootUri }] : [])
     ).map((folder) => fileURLToPath(folder.uri));
+
+    config = parseInitializationOptions(params.initializationOptions);
+    telemetry = createTelemetry(connection, config.telemetryEnabled);
 
     return {
       capabilities: {
@@ -65,17 +90,26 @@ export function startServer(): void {
     };
   });
 
-  // Fase 2.1: populate the index from disk at startup so navigation works even
-  // for files the editor hasn't opened yet — not just reactively via `documents`.
-  // Fase 2.5: build the cross-file index off the first workspace root — multi-root
-  // PSR-4 resolution isn't supported yet, but the eager scan above already covers
-  // every root's files for same-namespace lookups regardless.
+  // Fase 2.5: build the cross-file index off the first workspace root *before*
+  // the background scan below starts — it resolves PSR-4 lookups against
+  // `symbolIndex` live/on-demand, so it doesn't need the scan to have
+  // finished, and leaving it until after (as Fase 2.5 originally did) would
+  // leave it `undefined` for the whole (now much longer, Fase 8) scan window
+  // instead of just a brief instant.
   // Fase 3.10: load the PHP core stubs once too, so native symbols (DateTime,
   // PDO, array_map, ...) resolve the same way any workspace symbol does. Missing
   // (e.g. the `vendor/phpstorm-stubs` submodule not checked out) just means no
-  // native symbols resolve — not worth failing server startup over.
+  // native symbols resolve — not worth failing server startup over. Kept
+  // synchronous: a small, fixed set of files that doesn't scale with the
+  // workspace, unlike the scan below.
   connection.onInitialized(() => {
-    for (const root of workspaceRoots) indexWorkspace(root, symbolIndex);
+    const [primaryRoot] = workspaceRoots;
+    if (primaryRoot)
+      crossFileIndex = new CrossFileIndex(
+        primaryRoot,
+        symbolIndex,
+        loadComposerAutoload(primaryRoot),
+      );
 
     if (!STUBS_ROOT) {
       connection.console.warn(
@@ -91,14 +125,48 @@ export function startServer(): void {
       }
     }
 
-    const [primaryRoot] = workspaceRoots;
-    if (primaryRoot)
-      crossFileIndex = new CrossFileIndex(
-        primaryRoot,
-        symbolIndex,
-        loadComposerAutoload(primaryRoot),
-      );
+    // Fase 8: opt-in disk cache — off unless the client passed a cache
+    // directory (it won't, e.g. in single-file mode with no workspace folder
+    // open) *and* the user turned the setting on.
+    cacheFilePath = config.cacheEnabled && config.cacheDir ? join(config.cacheDir, "index-cache.json") : undefined;
+    if (cacheFilePath) cache = loadCache(cacheFilePath);
+
+    // Fase 8: populate the index from disk in the background, batched so the
+    // single-threaded server keeps answering LSP requests throughout instead
+    // of blocking entirely until a large workspace finishes scanning. A
+    // `$/progress` report (the LSP's own primitive for this — VSCode renders
+    // it on the status bar with no client-side change needed) signals the
+    // window where providers may still answer "not found" for not-yet-indexed
+    // symbols.
+    void (async () => {
+      const startedAt = Date.now();
+      let totalFiles = 0;
+      let totalCacheHits = 0;
+
+      for (const root of workspaceRoots) {
+        const progress = await connection.window.createWorkDoneProgress();
+        progress.begin("PHP Code Sense: indexing workspace", 0);
+        const result = await indexWorkspaceInBackground(root, symbolIndex, {
+          cache,
+          onCacheEntry: (uri, entry) => cache.set(uri, entry),
+          onProgress: (done, total) => progress.report(Math.round((done / total) * 100), `${done}/${total}`),
+        });
+        progress.done();
+        totalFiles += result.fileCount;
+        totalCacheHits += result.cacheHits;
+      }
+
+      telemetry.workspaceIndexed(Date.now() - startedAt, totalFiles, totalCacheHits);
+      pruneAndSaveCache();
+    })().catch((error) => {
+      connection.console.warn(`Fase 8: background workspace indexing failed: ${error}`);
+    });
   });
+
+  // Fase 8: best-effort — persists whatever `reindex()` touched after the
+  // initial scan. A forced kill of the process can skip this, same accepted
+  // limitation as any local cache keyed off a graceful shutdown.
+  connection.onShutdown(() => pruneAndSaveCache());
 
   // Fase 7.1/7.2: pushed after every (re)index — not requested by the client,
   // so no capability flag is needed, just `connection.sendDiagnostics`.
@@ -118,10 +186,33 @@ export function startServer(): void {
     });
   }
 
+  // Fase 8: keeps the in-memory cache entry for a live-edited file in sync,
+  // so a save right before shutdown (or the periodic prune above) persists
+  // its latest content — not just what the initial background scan saw.
+  // Silently a no-op for anything not backed by a real file on disk (e.g. an
+  // untitled buffer) and for cache-disabled sessions.
+  function updateCacheEntry(document: TextDocument): void {
+    if (!cacheFilePath) return;
+    try {
+      const stat = statSync(fileURLToPath(document.uri));
+      const text = document.getText();
+      const fileIndex = symbolIndex.getFileIndex(document.uri);
+      if (!fileIndex) return;
+      cache.set(document.uri, { size: stat.size, mtimeMs: stat.mtimeMs, hash: computeFileHash(text), fileIndex });
+    } catch {
+      // not backed by a real file on disk — nothing to persist
+    }
+  }
+
   function reindex(document: TextDocument): void {
+    const startedAt = Date.now();
     symbolIndex.indexDocument(parseDocument(document.uri, document.getText()));
     publishDiagnostics(document.uri);
+    updateCacheEntry(document);
+    telemetry.reindexed(document.uri, Date.now() - startedAt);
   }
+
+  const reindexDebouncer = createDebouncer<TextDocument>(REINDEX_DEBOUNCE_MS, reindex);
 
   function getLineText(uri: string, line: number): string | undefined {
     return documents.get(uri)?.getText().split("\n")[line];
@@ -151,9 +242,14 @@ export function startServer(): void {
     return { plugins, pluginContext };
   }
 
+  // Fase 8: opening a file is a one-shot, rare event (not a per-keystroke hot
+  // path) — reindex it immediately, same as always, so there's no visible
+  // "flash" of missing diagnostics/navigation right after it opens. Only
+  // `onDidChangeContent` (fired on every keystroke) is debounced.
   documents.onDidOpen((event) => reindex(event.document));
-  documents.onDidChangeContent((event) => reindex(event.document));
+  documents.onDidChangeContent((event) => reindexDebouncer.schedule(event.document.uri, event.document));
   documents.onDidClose((event) => {
+    reindexDebouncer.cancel(event.document.uri);
     symbolIndex.removeDocument(event.document.uri);
     connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
   });
@@ -193,11 +289,4 @@ export function startServer(): void {
 
   documents.listen(connection);
   connection.listen();
-}
-
-// Only auto-start when this file is the process entry point (`node dist/index.js`)
-// — not when merely imported as a library, e.g. by a plugin's own bootstrap
-// composition root, which must call `registerPlugin` before `startServer()`.
-if (require.main === module) {
-  startServer();
 }

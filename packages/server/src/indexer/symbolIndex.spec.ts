@@ -119,4 +119,14 @@ describe("SymbolIndex", () => {
     expect(index.getCallDataKeys("view", "welcome")).toEqual(["title"]);
     expect(index.getCallDataKeys("view", "missing")).toEqual([]);
   });
+
+  it("restoreFileIndex injects an already-built FileIndex without re-running walk()", () => {
+    const index = new SymbolIndex();
+    const built = index.indexDocument(parseDocument(URI, SOURCE));
+
+    const restored = new SymbolIndex();
+    restored.restoreFileIndex(built);
+
+    expect(restored.getFileIndex(URI)).toEqual(built);
+  });
 });
