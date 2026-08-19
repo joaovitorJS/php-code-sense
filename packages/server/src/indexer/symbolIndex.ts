@@ -106,6 +106,24 @@ export class SymbolIndex {
     return hits;
   }
 
+  /** String keys "provided" alongside the call whose short name is `functionName` and first argument is `firstArgumentValue` (e.g. `["title"]` for `view('welcome', ['title' => $t])`) — empty if no such call, or its data argument isn't a recognized shape. */
+  getCallDataKeys(functionName: string, firstArgumentValue: string): string[] {
+    for (const file of this.files.values()) {
+      for (const ref of file.references) {
+        if (
+          ref.kind === "string-argument" &&
+          ref.callFunctionName === functionName &&
+          ref.callArgumentIndex === 0 &&
+          ref.name === firstArgumentValue &&
+          ref.siblingDataKeys
+        ) {
+          return ref.siblingDataKeys;
+        }
+      }
+    }
+    return [];
+  }
+
   /** The class/interface/trait/enum whose body range contains `position`, if any — for `self`/`static`/`parent` at a position with no reference yet (e.g. mid-completion). */
   findEnclosingClassName(uri: string, position: Position): string | undefined {
     const file = this.files.get(uri);

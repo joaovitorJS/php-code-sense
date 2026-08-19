@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -87,12 +88,24 @@ export function startServer(): void {
     return documents.get(uri)?.getText().split("\n")[line];
   }
 
+  // Fase 6: an open editor buffer's live (possibly unsaved) text takes priority —
+  // `createPluginContext`'s own default only reads from disk.
+  function getDocumentText(uri: string): string | undefined {
+    const open = documents.get(uri)?.getText();
+    if (open !== undefined) return open;
+    try {
+      return readFileSync(fileURLToPath(uri), "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
   // Fase 4: plugins (and the query context they need) are resolved fresh per
   // request — `crossFileIndex` only exists once a workspace root initializes,
   // and this stays cheap (no snapshotting, just closures over already-built state).
   function activePlugins() {
     const plugins = getRegisteredPlugins();
-    const pluginContext = plugins.length > 0 && crossFileIndex ? createPluginContext(symbolIndex, crossFileIndex) : undefined;
+    const pluginContext = plugins.length > 0 && crossFileIndex ? createPluginContext(symbolIndex, crossFileIndex, getDocumentText) : undefined;
     return { plugins, pluginContext };
   }
 

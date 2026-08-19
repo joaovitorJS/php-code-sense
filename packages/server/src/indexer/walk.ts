@@ -89,6 +89,15 @@ export interface ReferenceEntry {
    */
   callFunctionName?: string;
   callArgumentIndex?: number;
+  /**
+   * Only on the `kind: "string-argument"` entry for a call's *first* argument —
+   * string keys "provided" alongside it, read from a later plain keyed-array-
+   * literal argument (string keys only) or a `compact('a', 'b')`-style
+   * argument (e.g. `view('welcome', ['title' => $t])` or
+   * `view('welcome', compact('title'))` → `["title"]`). `undefined` if there's
+   * no such argument, or it's not in one of these two recognized shapes.
+   */
+  siblingDataKeys?: string[];
 }
 
 /** One `use` import: the local name code refers to it by, and the FQN it actually points to. */
@@ -523,6 +532,37 @@ export function walk(program: Program): WalkResult {
     return undefined;
   }
 
+  // `['title' => $t, 'body' => $b]` → ["title", "body"]; `compact('title', 'body')` →
+  // ["title", "body"]; `undefined` for anything else (unkeyed/mixed-key arrays, other calls, ...).
+  function extractDataKeys(node: unknown): string[] | undefined {
+    if (!isNode(node)) return undefined;
+
+    if (node.kind === "array" && Array.isArray(node.items)) {
+      const keys: string[] = [];
+      for (const item of node.items) {
+        if (!isNode(item) || item.kind !== "entry" || !isNode(item.key) || item.key.kind !== "string" || typeof item.key.value !== "string") {
+          return undefined;
+        }
+        keys.push(item.key.value);
+      }
+      return keys;
+    }
+
+    if (node.kind === "call") {
+      const callee = node.what;
+      if (isNode(callee) && callee.kind === "name" && callee.name === "compact" && Array.isArray(node.arguments)) {
+        const keys: string[] = [];
+        for (const arg of node.arguments) {
+          if (!isNode(arg) || arg.kind !== "string" || typeof arg.value !== "string") return undefined;
+          keys.push(arg.value);
+        }
+        return keys;
+      }
+    }
+
+    return undefined;
+  }
+
   function captureStringArguments(functionName: string, args: unknown): void {
     if (!Array.isArray(args)) return;
     args.forEach((arg, index) => {
@@ -534,6 +574,7 @@ export function walk(program: Program): WalkResult {
           containerClassName: currentClassName,
           callFunctionName: functionName,
           callArgumentIndex: index,
+          siblingDataKeys: index === 0 ? extractDataKeys(args[1]) : undefined,
         });
       }
     });

@@ -137,6 +137,9 @@ describe("createDefinitionHandler", () => {
       getPropertyStringArrayValues: () => undefined,
       findCallArgumentReferences: () => [],
       resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
     });
 
     // line 3 (0-based): `Route::get('/', fn () => null);` — cursor on "Route"
@@ -156,6 +159,9 @@ describe("createDefinitionHandler", () => {
       getPropertyStringArrayValues: () => undefined,
       findCallArgumentReferences: () => [],
       resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
     });
 
     const result = handler({ textDocument: { uri: URI }, position: { line: 2, character: 0 } });
@@ -195,10 +201,64 @@ describe("createDefinitionHandler", () => {
       getPropertyStringArrayValues: () => undefined,
       findCallArgumentReferences: () => [],
       resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
     });
 
     // line 1 (0-based), cursor inside 'posts.show'
     const result = handler({ textDocument: { uri: URI }, position: { line: 1, character: 10 } });
     expect(result).toBeUndefined();
+  });
+
+  it("Fase 6: a plugin's provideDefinition still runs when there's no core hit at all (e.g. a .blade.php file)", () => {
+    const index = new SymbolIndex();
+    const bladeUri = "file:///welcome.blade.php";
+    // never indexed as PHP — no symbols/references exist for this uri at all
+    const targetLocation = { uri: "file:///layouts/app.blade.php", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } };
+    const fakeBladePlugin = { name: "fake-blade", provideDefinition: () => targetLocation };
+
+    const handler = createDefinitionHandler(index, undefined, [fakeBladePlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
+    });
+
+    const result = handler({ textDocument: { uri: bladeUri }, position: { line: 0, character: 10 } });
+    expect(result).toBe(targetLocation);
+  });
+
+  it("Fase 6: a fake Blade-like plugin resolves @include('name') against the real fixture, reading its text via PluginContext", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+    const pluginContext = createPluginContext(index, crossFileIndex);
+
+    const fakeBladePlugin = {
+      name: "fake-blade",
+      provideDefinition: (uri: string, _position: unknown, context: typeof pluginContext) => {
+        const text = context.getDocumentText(uri) ?? "";
+        const match = /@include\('([^']+)'\)/.exec(text);
+        if (!match) return undefined;
+        const found = context.resolveWorkspaceFile(`resources/views/${match[1].replace(/\./g, "/")}.blade.php`);
+        return found ? { uri: found.uri, range: { start: { line: found.line, character: found.character }, end: { line: found.line, character: found.character } } } : undefined;
+      },
+    };
+    const handler = createDefinitionHandler(index, crossFileIndex, [fakeBladePlugin], pluginContext);
+
+    const welcomeUri = pathToFileURL(`${FIXTURE_ROOT}/resources/views/welcome.blade.php`).href;
+    // line 8 (0-based): "    @include('partials.footer')" — never PHP-indexed
+    // (`.blade.php` is excluded from the startup scan), so hit is undefined
+    const result = handler({ textDocument: { uri: welcomeUri }, position: { line: 8, character: 20 } });
+
+    const footerUri = pathToFileURL(`${FIXTURE_ROOT}/resources/views/partials/footer.blade.php`).href;
+    expect(result?.uri).toBe(footerUri);
   });
 });

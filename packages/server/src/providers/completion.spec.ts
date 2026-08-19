@@ -338,6 +338,9 @@ describe("createCompletionHandler", () => {
       getPropertyStringArrayValues: () => undefined,
       findCallArgumentReferences: () => [],
       resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
     });
     const items = handler({ textDocument: { uri: outerFile.uri }, position: { line: 4, character: "$post->".length } });
 
@@ -362,6 +365,9 @@ describe("createCompletionHandler", () => {
       getPropertyStringArrayValues: () => undefined,
       findCallArgumentReferences: () => [],
       resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
     });
     const items = handler({ textDocument: { uri: URI }, position: { line: 3, character: lines[3].length } });
 
@@ -379,6 +385,9 @@ describe("createCompletionHandler", () => {
       getPropertyStringArrayValues: () => undefined,
       findCallArgumentReferences: () => [],
       resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
     });
     const items = handler({ textDocument: { uri: URI }, position: { line: 0, character: 0 } });
 

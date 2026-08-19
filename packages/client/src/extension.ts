@@ -18,7 +18,13 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const clientOptions: LanguageClientOptions = {
-    documentSelector: [{ scheme: "file", language: "php" }],
+    // Fase 6: matched by glob, not language id — `.blade.php` may be claimed by
+    // another extension's own "blade" language id, so relying on `language: "php"`
+    // alone would silently miss it in that (common) environment.
+    documentSelector: [
+      { scheme: "file", language: "php" },
+      { scheme: "file", pattern: "**/*.blade.php" },
+    ],
   };
 
   client = new LanguageClient("phpCodeSense", "PHP Code Sense", serverOptions, clientOptions);

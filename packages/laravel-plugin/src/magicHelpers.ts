@@ -1,13 +1,7 @@
 import type { Location, MagicStringReference, PluginContext, SymbolLocation } from "@php-code-sense/shared";
+import { toLocation, viewRelativePath } from "./locations";
 
 const DEFAULT_LOCALE = "en";
-
-function toLocation(location: SymbolLocation): Location {
-  return {
-    uri: location.uri,
-    range: { start: { line: location.line, character: location.character }, end: { line: location.line, character: location.character } },
-  };
-}
 
 /** `route('posts.show')` → wherever that name is registered, via `->name('posts.show')` on a route definition. */
 function resolveRoute(value: string, context: PluginContext): Location | undefined {
@@ -15,10 +9,9 @@ function resolveRoute(value: string, context: PluginContext): Location | undefin
   return hit ? toLocation(hit) : undefined;
 }
 
-/** `view('admin.dashboard')` → `resources/views/admin/dashboard.blade.php` (dot segments become directories). */
+/** `view('admin.dashboard')` → `resources/views/admin/dashboard.blade.php`. */
 function resolveView(value: string, context: PluginContext): Location | undefined {
-  const relativePath = `resources/views/${value.replace(/\./g, "/")}.blade.php`;
-  const found = context.resolveWorkspaceFile(relativePath);
+  const found = context.resolveWorkspaceFile(viewRelativePath(value));
   return found ? toLocation(found) : undefined;
 }
 

@@ -12,6 +12,9 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     getPropertyStringArrayValues: () => undefined,
     findCallArgumentReferences: () => [],
     resolveWorkspaceFile: () => undefined,
+    getCallDataKeys: () => [],
+    getDocumentText: () => undefined,
+    relativePathOf: () => undefined,
     ...overrides,
   };
 }

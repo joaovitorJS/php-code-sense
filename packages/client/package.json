@@ -10,7 +10,7 @@
     "node": ">=20"
   },
   "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:php"],
+  "activationEvents": ["onLanguage:php", "workspaceContains:**/*.blade.php"],
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [

@@ -1,0 +1,1 @@
+<footer>Fixture footer.</footer>

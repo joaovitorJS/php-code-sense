@@ -357,9 +357,40 @@ de nomes de arquivo, sem precisar indexar `.blade.php` nem avaliar o array de
 
 ### Fase 6 — Blade
 
-- [ ] Parser específico para `.blade.php`
-- [ ] Go to definition em `@include`, `@extends`, `@component`
-- [ ] Autocomplete de variáveis passadas para a view
+- [x] Parser específico para `.blade.php` (scanner próprio por regex/linha —
+      não `php-parser`: fora de `<?php ?>`, tudo em Blade é só texto/HTML
+      inline pro parser PHP, então ele nunca veria `@diretiva`s ou `{{ }}`)
+- [x] Go to definition em `@include`, `@extends`, `@component`
+- [x] Autocomplete de variáveis passadas para a view (lê o `view('nome', [...])`
+      ou `view('nome', compact(...))` que renderiza aquele arquivo)
+
+**Nota de arquitetura:** Blade expôs duas lacunas reais no wiring de plugins
+da Fase 4. Primeiro: `definition.ts` só consultava plugins **depois** de já
+existir um `hit` do core (`SymbolIndex.findSymbolAtPosition`) — mas um
+`.blade.php` nunca produz um `hit` (o parser PHP só vê HTML inline nele), então
+`provideDefinition` nunca era chamado. Corrigido consultando plugins também
+quando não há `hit`, não só como override de um `hit` existente. Segundo: um
+plugin não tinha como ler o texto bruto de um documento nem seu caminho
+relativo ao workspace — necessário pra rodar o scanner de Blade e pra
+descobrir o nome de view (`resources/views/x/y.blade.php` → `"x.y"`) do
+arquivo sendo editado. `PluginContext` ganhou `getDocumentText` (buffer aberto
+no editor, com fallback pro disco) e `relativePathOf`. Pra variável-autocomplete,
+o core também ganhou `getCallDataKeys`: reaproveita a MESMA captura genérica
+de argumentos string da Fase 5 — quando o primeiro argumento é uma string
+literal e o segundo é um array literal com chaves string (ou um
+`compact('a', 'b')`), guarda essas chaves junto da referência, sem precisar de
+um mecanismo de indexação paralelo. Toda a lógica de reconhecer diretivas
+Blade e o scanner em si (`packages/laravel-plugin/src/blade/`) segue isolada
+do `server`, que continua sem nenhuma menção a Blade/Laravel.
+
+Também foi corrigido, ao investigar o empacotamento desta fase, um bug latente
+no grafo de build do nx: `bundle` (esbuild) de `server`, `laravel-plugin` e
+`client` não dependia do próprio `build` (tsc) do mesmo pacote — como os dois
+escrevem no mesmo arquivo de saída (tsc pra gerar `.d.ts`, esbuild pro bundle
+real), rodar `build` depois de `bundle` sobrescrevia o bundle com o output
+não-empacotado do tsc. `bundle` agora declara `dependsOn: ["build"]` do
+próprio projeto nos três `project.json`, garantindo que o bundle seja sempre o
+arquivo final.
 
 ### Fase 7 — Diagnostics e Refactoring
 

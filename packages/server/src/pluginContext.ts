@@ -1,12 +1,21 @@
 import type { PluginContext, SymbolLocation } from "@php-code-sense/shared";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { existsSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Location } from "vscode-languageserver/node";
 import { classNameOf, findSymbolByFqn, type CrossFileIndex } from "./indexer/crossFileIndex";
 import { resolveBareNameFqn } from "./indexer/nameResolution";
 import type { SymbolIndex } from "./indexer/symbolIndex";
 import { isSameOrDescendantOf } from "./types/hierarchy";
+
+/** Reads straight from disk — the default when no editor-buffer-aware accessor is supplied (e.g. in tests, or outside a running server). */
+function readDocumentTextFromDisk(uri: string): string | undefined {
+  try {
+    return readFileSync(fileURLToPath(uri), "utf8");
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Fase 4: the read-only view of the core Symbol Table a `FrameworkPlugin` gets
@@ -14,7 +23,11 @@ import { isSameOrDescendantOf } from "./types/hierarchy";
  * already queries, just narrowed to what `packages/shared`'s `PluginContext`
  * exposes. No new query mechanism (CLAUDE.md §3) — this is a thin façade.
  */
-export function createPluginContext(symbolIndex: SymbolIndex, crossFileIndex: CrossFileIndex): PluginContext {
+export function createPluginContext(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  readDocumentText: (uri: string) => string | undefined = readDocumentTextFromDisk,
+): PluginContext {
   return {
     findClassLocation(fqn: string): Location | undefined {
       const found = findSymbolByFqn(symbolIndex, fqn);
@@ -58,6 +71,26 @@ export function createPluginContext(symbolIndex: SymbolIndex, crossFileIndex: Cr
       const filePath = join(crossFileIndex.getRootPath(), relativePath);
       if (!existsSync(filePath)) return undefined;
       return { uri: pathToFileURL(filePath).href, line: 0, character: 0 };
+    },
+
+    getCallDataKeys(functionName: string, firstArgumentValue: string): string[] {
+      return symbolIndex.getCallDataKeys(functionName, firstArgumentValue);
+    },
+
+    getDocumentText(uri: string): string | undefined {
+      return readDocumentText(uri);
+    },
+
+    relativePathOf(uri: string): string | undefined {
+      let filePath: string;
+      try {
+        filePath = fileURLToPath(uri);
+      } catch {
+        return undefined;
+      }
+      const rel = relative(crossFileIndex.getRootPath(), filePath);
+      if (rel.startsWith("..")) return undefined;
+      return rel.split(sep).join("/");
     },
   };
 }

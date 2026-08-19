@@ -40,6 +40,19 @@ export interface PluginContext {
   findCallArgumentReferences(functionName: string, value: string): SymbolLocation[];
   /** A file at `relativePath` (from the workspace root), if it exists on disk — `undefined` if it doesn't, or no workspace root is known. Not limited to indexed `.php` files (e.g. `.blade.php` isn't PHP-indexed but still resolvable this way). */
   resolveWorkspaceFile(relativePath: string): SymbolLocation | undefined;
+  /**
+   * String keys "provided" alongside the call whose short name is `functionName`
+   * and whose first argument is the string literal `firstArgumentValue` — read
+   * from a later plain keyed-array-literal argument (string keys only) or a
+   * `compact('a', 'b')`-style argument — across the whole workspace. Empty if no
+   * such call is found, or its data argument isn't in a recognized shape. E.g.
+   * `getCallDataKeys("view", "welcome")` for `view('welcome', ['title' => ...])`.
+   */
+  getCallDataKeys(functionName: string, firstArgumentValue: string): string[];
+  /** The raw text of a document by URI — an open editor buffer's live content if there is one, otherwise its on-disk content. `undefined` if the file doesn't exist and isn't open. */
+  getDocumentText(uri: string): string | undefined;
+  /** `uri`'s path relative to the workspace root, POSIX-style (forward slashes) — `undefined` if it's outside the root or no root is known. */
+  relativePathOf(uri: string): string | undefined;
 }
 
 /** A string-literal call argument at the cursor (e.g. `route('posts.show')`) — `value` is the string itself, `functionName` the call's short name. */

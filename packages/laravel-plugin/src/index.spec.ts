@@ -10,6 +10,9 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     getPropertyStringArrayValues: () => undefined,
     findCallArgumentReferences: () => [],
     resolveWorkspaceFile: () => undefined,
+    getCallDataKeys: () => [],
+    getDocumentText: () => undefined,
+    relativePathOf: () => undefined,
     ...overrides,
   };
 }
@@ -57,5 +60,27 @@ describe("laravelPlugin", () => {
       context,
     );
     expect(result?.uri).toBe("file:///welcome.blade.php");
+  });
+
+  it("provideDefinition resolves a Blade directive's argument", () => {
+    const context = stubContext({
+      getDocumentText: () => "@include('partials.footer')",
+      resolveWorkspaceFile: (path) =>
+        path === "resources/views/partials/footer.blade.php" ? { uri: "file:///partials/footer.blade.php", line: 0, character: 0 } : undefined,
+    });
+
+    const result = laravelPlugin.provideDefinition?.("file:///welcome.blade.php", { line: 0, character: 15 }, context);
+    expect(result?.uri).toBe("file:///partials/footer.blade.php");
+  });
+
+  it("provideCompletionItems suggests a Blade view's data variables", () => {
+    const context = stubContext({
+      getDocumentText: () => "{{ $ti",
+      relativePathOf: () => "resources/views/welcome.blade.php",
+      getCallDataKeys: () => ["title"],
+    });
+
+    const items = laravelPlugin.provideCompletionItems?.("file:///welcome.blade.php", { line: 0, character: 6 }, context);
+    expect(items?.map((i) => i.label)).toEqual(["title"]);
   });
 });

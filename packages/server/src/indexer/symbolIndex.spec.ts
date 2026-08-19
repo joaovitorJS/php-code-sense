@@ -111,4 +111,12 @@ describe("SymbolIndex", () => {
 
     expect(index.findCallArgumentReferences("name", "no.such.route")).toEqual([]);
   });
+
+  it("getCallDataKeys reads the keyed-array data argument of a matching call, anywhere in the workspace", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///web.php", "<?php\nreturn view('welcome', ['title' => $title]);\n"));
+
+    expect(index.getCallDataKeys("view", "welcome")).toEqual(["title"]);
+    expect(index.getCallDataKeys("view", "missing")).toEqual([]);
+  });
 });

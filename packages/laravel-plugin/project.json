@@ -10,7 +10,7 @@
     },
     "bundle": {
       "executor": "nx:run-commands",
-      "dependsOn": ["^build"],
+      "dependsOn": ["build", "^build"],
       "options": {
         "command": "node packages/laravel-plugin/esbuild.config.mjs"
       }

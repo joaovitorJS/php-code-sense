@@ -10,6 +10,7 @@
     },
     "bundle": {
       "executor": "nx:run-commands",
+      "dependsOn": ["build"],
       "options": {
         "command": "node packages/server/esbuild.config.mjs"
       }

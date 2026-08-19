@@ -39,6 +39,12 @@ function resolveCrossFile(
  * to the facade class itself (if it's indexed at all) rather than the real
  * class it forwards to, so the core resolution needs to be overridable, not
  * just a fallback for when it comes up empty.
+ *
+ * Fase 6: a plugin's `provideDefinition` also runs when there's *no* hit at
+ * all — a `.blade.php` file never produces a same-file/cross-file reference
+ * (the core parser sees it as inline HTML), so gating every plugin call
+ * behind an existing `hit` would silently disable definition support for any
+ * file type the core doesn't parse.
  */
 export function createDefinitionHandler(
   index: SymbolIndex,
@@ -49,12 +55,11 @@ export function createDefinitionHandler(
   return (params: DefinitionParams): Location | undefined => {
     const uri = params.textDocument.uri;
     const hit = index.findSymbolAtPosition(uri, params.position);
-    if (!hit) return undefined;
 
     if (pluginContext) {
       const from = { uri, line: params.position.line, character: params.position.character };
 
-      if (hit.callFunctionName) {
+      if (hit?.callFunctionName) {
         // A string-literal call argument (`route('posts.show')`) isn't a class/function
         // name — only a plugin's dedicated hook can make sense of it, and there's no
         // sensible core fallback to try if no plugin recognizes the calling function.
@@ -66,11 +71,17 @@ export function createDefinitionHandler(
         return undefined;
       }
 
+      // Fase 6: `provideDefinition` doesn't depend on `hit` at all — it needs to run
+      // even when the core has nothing indexed for this position (e.g. a `.blade.php`
+      // file, which the core parser never produces symbols/references for), not just
+      // as a fallback once a same-file/cross-file reference already exists.
       for (const plugin of plugins) {
-        const fromPlugin = plugin.resolveSymbol?.(hit.name, from, pluginContext) ?? plugin.provideDefinition?.(uri, params.position, pluginContext);
+        const fromPlugin = (hit ? plugin.resolveSymbol?.(hit.name, from, pluginContext) : undefined) ?? plugin.provideDefinition?.(uri, params.position, pluginContext);
         if (fromPlugin) return fromPlugin;
       }
     }
+
+    if (!hit) return undefined;
 
     const sameFileDeclaration = index.findDeclaration(uri, hit.name);
     if (sameFileDeclaration) return { uri, range: sameFileDeclaration.nameRange };

@@ -1,4 +1,4 @@
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "./parser/parseDocument";
 import { SymbolIndex } from "./indexer/symbolIndex";
@@ -68,5 +68,41 @@ describe("createPluginContext", () => {
     expect(found?.line).toBe(0);
 
     expect(context.resolveWorkspaceFile("resources/views/does-not-exist.blade.php")).toBeUndefined();
+  });
+
+  it("getCallDataKeys reads a matching call's keyed-array data argument", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///web.php", "<?php\nview('welcome', ['title' => $title]);\n"));
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.getCallDataKeys("view", "welcome")).toEqual(["title"]);
+    expect(context.getCallDataKeys("view", "missing")).toEqual([]);
+  });
+
+  it("getDocumentText defaults to reading the file straight from disk", () => {
+    const index = new SymbolIndex();
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, {}));
+
+    const uri = pathToFileURL(`${FIXTURE_ROOT}/resources/views/welcome.blade.php`).href;
+    expect(context.getDocumentText(uri)).toContain("@extends");
+    expect(context.getDocumentText("file:///does/not/exist.php")).toBeUndefined();
+  });
+
+  it("getDocumentText prefers a supplied live-buffer accessor over disk", () => {
+    const index = new SymbolIndex();
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, {}), (uri) =>
+      uri === "file:///open-buffer.blade.php" ? "live content" : undefined,
+    );
+
+    expect(context.getDocumentText("file:///open-buffer.blade.php")).toBe("live content");
+  });
+
+  it("relativePathOf returns a POSIX-style path relative to the workspace root", () => {
+    const index = new SymbolIndex();
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, {}));
+
+    const uri = pathToFileURL(`${FIXTURE_ROOT}/resources/views/welcome.blade.php`).href;
+    expect(context.relativePathOf(uri)).toBe("resources/views/welcome.blade.php");
+    expect(context.relativePathOf("file:///outside/workspace.php")).toBeUndefined();
   });
 });

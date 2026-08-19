@@ -538,4 +538,33 @@ describe("walk", () => {
     expect(stringArgs).toHaveLength(1);
     expect(stringArgs[0]?.name).toBe("app.debug");
   });
+
+  it("captures a plain keyed array literal's string keys as siblingDataKeys on the first argument", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nview('welcome', ['title' => $title, 'body' => $body]);\n");
+    const { references } = walk(ast);
+
+    const ref = references.find((r) => r.kind === "string-argument" && r.callFunctionName === "view" && r.name === "welcome");
+    expect(ref?.siblingDataKeys).toEqual(["title", "body"]);
+  });
+
+  it("captures compact(...)'s string arguments as siblingDataKeys on the first argument", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nview('welcome', compact('title', 'body'));\n");
+    const { references } = walk(ast);
+
+    const ref = references.find((r) => r.kind === "string-argument" && r.callFunctionName === "view" && r.name === "welcome");
+    expect(ref?.siblingDataKeys).toEqual(["title", "body"]);
+  });
+
+  it("leaves siblingDataKeys undefined for an unkeyed array, a variable, or no second argument", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nview('a', ['title']);\nview('b', $data);\nview('c');\n",
+    );
+    const { references } = walk(ast);
+
+    const stringArgsOf = (value: string) => references.find((r) => r.kind === "string-argument" && r.callFunctionName === "view" && r.name === value);
+    expect(stringArgsOf("a")?.siblingDataKeys).toBeUndefined();
+    expect(stringArgsOf("b")?.siblingDataKeys).toBeUndefined();
+    expect(stringArgsOf("c")?.siblingDataKeys).toBeUndefined();
+  });
 });

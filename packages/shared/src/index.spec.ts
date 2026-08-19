@@ -8,6 +8,9 @@ const STUB_CONTEXT: PluginContext = {
   getPropertyStringArrayValues: () => undefined,
   findCallArgumentReferences: () => [],
   resolveWorkspaceFile: () => undefined,
+  getCallDataKeys: () => [],
+  getDocumentText: () => undefined,
+  relativePathOf: () => undefined,
 };
 
 describe("shared types", () => {
