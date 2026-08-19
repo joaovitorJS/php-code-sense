@@ -499,6 +499,64 @@ em dobro. Corrigido movendo o auto-start pra um arquivo próprio
 (`standalone.ts`, o novo entry point do build standalone), deixando
 `index.ts` como um módulo puro sem efeito colateral ao ser importado.
 
+### Fase 9 — Core PHP avançado
+
+- [ ] Workspace symbol search (`Ctrl+T`/`Cmd+T`) — buscar classe/método/função
+      por nome em todo o projeto, não só navegar a partir de um uso
+- [ ] Signature help — dica de parâmetros ao digitar uma chamada
+- [ ] Document symbols / outline — árvore de símbolos do arquivo (breadcrumbs,
+      painel de outline do editor)
+- [ ] Rename estendido para métodos e funções (hoje só classes/interfaces/
+      traits/enums, Fase 7.3) — precisa resolver call-site por tipo do receptor
+- [ ] Rename estendido para variáveis — precisa de escopo real por função
+      (hoje "mesmo arquivo" seria arriscado demais pra confiar)
+- [ ] Find references cobrindo `implements`/`extends` de interface e
+      `use Trait;` (hoje só o `extends` de classe é referência navegável)
+
+**Marco:** a extensão passa a ter a mesma cobertura de navegação/refactoring
+que um LSP PHP maduro (Intelephense), não só o que Laravel precisa.
+
+**Nota de arquitetura / escopo:** `IndexedSymbol` já guarda `parameters`/
+`signature`/`range`/`nameRange` desde fases anteriores — workspace symbol e
+document symbols são essencialmente busca/formatação sobre dado que
+`SymbolIndex` já tem, sem indexação nova. Rename de método/função e
+find-references completo reaproveitam o type engine já existente
+(`crossFileIndex.ts`, `types/inference.ts`) — o trabalho real é cobrir cada
+call-site com segurança suficiente pra não gerar um rename/referência errada
+(mesmo cuidado conservador da Fase 7.2/7.3: um rename que não acontece é bem
+mais barato que um rename errado).
+
+### Fase 10 — Laravel avançado
+
+- [ ] Relações Eloquent (`hasMany`/`belongsTo`/`hasOne`/`belongsToMany`/
+      `morphMany` etc.) alimentando o type engine — autocomplete/hover em
+      `$model->relacao`
+- [ ] Encadeamento de query builder (`Model::where(...)->first()`,
+      `->get()`, etc.) resolvendo pro tipo do Model/Collection correspondente
+- [ ] `config('chave.sub')` navegando até a chave aninhada dentro do arquivo,
+      não só até o `config/*.php` inteiro (limitação conhecida desde a Fase 5)
+- [ ] `env('CHAVE')` — autocomplete e go-to-definition pro `.env`
+- [ ] Regras de validação (`FormRequest::rules()`) — autocomplete/hover das
+      regras nativas do Laravel (`required`, `email`, `exists:tabela,coluna`,
+      etc.)
+- [ ] Blade: autocomplete de diretivas (`@` + lista) e link de componentes de
+      classe (`<x-alert>` → `App\View\Components\Alert`)
+
+**Marco:** autocomplete e navegação cobrindo o padrão mais comum de código
+Eloquent do dia a dia (`$post->comments->first()->body`), não só a
+declaração do Model.
+
+**Nota de arquitetura / escopo:** tudo em `packages/laravel-plugin`
+consumindo o `PluginContext` existente — relações Eloquent reconhecendo o
+corpo de um método que só faz `return $this->hasMany(X::class)`/`belongsTo`/
+etc. e expondo isso como `VirtualMember` com tipo `Collection<X>`/`X` pro
+type engine resolver o encadeamento; `config()`/`env()` reaproveitam o mesmo
+mecanismo de `ReferenceKind: "string-argument"` que já resolve `route()`/
+`view()`/`__()` (Fase 5) — só a resolução final (onde a chave aninhada/
+variável de ambiente mora) é nova. Fora de escopo por enquanto (pedido
+explícito): Livewire (componentes, `wire:*`, `<livewire:x>`) — fica pra uma
+fase futura separada.
+
 ---
 
 ## 6. Divisão de trabalho sugerida
