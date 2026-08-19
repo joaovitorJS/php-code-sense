@@ -55,6 +55,11 @@ describe("referenceDiagnostics", () => {
     expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
   });
 
+  it("doesn't flag a bare identifier that happens to name a real function (constant-lookup position, e.g. an unquoted callback)", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\nfunction walk() {}\nfunction bar() {}\nwalk($x, bar);\n");
+    expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
+  });
+
   it("flags a bare function call that doesn't resolve to any declared function", () => {
     const { index, crossFileIndex } = buildIndex("<?php\nnotAFunction();\n");
     const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);

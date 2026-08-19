@@ -5,7 +5,7 @@ import { resolveBareNameFqn } from "./nameResolution";
 import { parseType, type PhpType } from "../types/phpType";
 
 export type SymbolKind = "class" | "interface" | "trait" | "enum" | "function" | "method" | "property" | "constant" | "variable";
-export type ReferenceKind = "call" | "name" | "variable" | "string-argument" | "method-call";
+export type ReferenceKind = "call" | "name" | "variable" | "string-argument" | "method-call" | "use-import";
 
 export interface SymbolModifiers {
   visibility?: "public" | "protected" | "private";
@@ -721,6 +721,26 @@ export function walk(program: Program): WalkResult {
       const fqn = groupPrefix ? `${groupPrefix}\\${item.name}` : item.name;
       const alias = isNode(item.alias) ? nodeName(item.alias) : undefined;
       imports.push({ alias: alias ?? item.name.split("\\").pop()!, fqn });
+
+      // Also record the class-name segment as its own reference, so a rename
+      // (Fase 7.3) or find-references picks up the `use` line itself, not just
+      // the aliased/short name's usages elsewhere in the file. `item.loc` spans
+      // just this item's own name text (e.g. "Models\Post", not the group's
+      // "App\" prefix nor a trailing " as Alias") — the class's own segment
+      // always sits at its *end*, so slicing from `item.loc.start` avoids ever
+      // having to account for a trailing alias. Storing the FQN with a leading
+      // "\" (PHP's own absolute-name syntax) makes `resolveBareNameFqn` return
+      // it as-is, since a `use` path is already root-relative — never subject
+      // to this file's own alias table the way a normal reference would be.
+      if (item.loc) {
+        const lastSegment = item.name.split("\\").pop()!;
+        const nameStartColumn = item.loc.start.column + (item.name.length - lastSegment.length);
+        const range: Range = {
+          start: { line: item.loc.start.line - 1, character: nameStartColumn },
+          end: { line: item.loc.start.line - 1, character: nameStartColumn + lastSegment.length },
+        };
+        references.push({ name: `\\${fqn}`, range, kind: "use-import" });
+      }
     }
   }
 

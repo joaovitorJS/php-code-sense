@@ -150,7 +150,19 @@ export function referenceDiagnostics(
   const diagnostics: Diagnostic[] = [];
 
   for (const reference of fileIndex.references) {
-    if (reference.kind === "name" && !classExists(symbolIndex, fileIndex, reference.name, reference.containerClassName)) {
+    if (
+      reference.kind === "name" &&
+      !classExists(symbolIndex, fileIndex, reference.name, reference.containerClassName) &&
+      // A bare name isn't always a class reference — `walk.ts` captures every
+      // "name" AST node generically, including a bare word sitting in plain
+      // expression position (e.g. an unquoted callback argument like
+      // `array_walk($x, array_map)`, or a global constant like `PHP_EOL`),
+      // which PHP itself resolves as a constant lookup, never a class. Such a
+      // name coinciding with a real function (native/stub or user-declared)
+      // is proof it's this case, not an actually-missing class — flagging it
+      // would be a false positive.
+      !functionExists(symbolIndex, fileIndex, reference.name, reference.containerClassName)
+    ) {
       diagnostics.push({
         severity: DiagnosticSeverity.Warning,
         range: reference.range,

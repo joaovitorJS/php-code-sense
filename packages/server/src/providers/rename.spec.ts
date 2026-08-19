@@ -36,10 +36,12 @@ describe("createPrepareRenameHandler / createRenameHandler", () => {
     });
 
     expect(edit?.changes?.[modelUri]).toEqual([{ range: prepare!.range, newText: "Article" }]);
-    // the `use App\Models\Post;` import line itself isn't a captured reference
-    // (Fase 2.3 only records it as import bookkeeping) — only `new Post()` is.
-    expect(edit?.changes?.[controllerUri]).toHaveLength(1);
+    // both the `use App\Models\Post;` import line and `new Post()` are edited.
+    expect(edit?.changes?.[controllerUri]).toHaveLength(2);
     expect(edit?.changes?.[controllerUri]?.every((e) => e.newText === "Article")).toBe(true);
+    // line 2 (0-based): `use App\Models\Post;` — only the "Post" segment is replaced, not the whole path.
+    const importEdit = edit?.changes?.[controllerUri]?.find((e) => e.range.start.line === 2);
+    expect(importEdit).toEqual({ range: { start: { line: 2, character: 15 }, end: { line: 2, character: 19 } }, newText: "Article" });
   });
 
   it("renames from a reference site too, not just the declaration", () => {

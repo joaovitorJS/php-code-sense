@@ -41,8 +41,9 @@ describe("createReferencesHandler", () => {
       context: { includeDeclaration: false },
     });
 
-    expect(result).toHaveLength(2);
-    expect(result?.map((l) => l.uri).sort()).toEqual([CONTROLLER_A_URI, CONTROLLER_B_URI].sort());
+    // 2 sites per controller now: the `use App\Models\Post;` import line plus the code usage.
+    expect(result).toHaveLength(4);
+    expect(new Set(result?.map((l) => l.uri))).toEqual(new Set([CONTROLLER_A_URI, CONTROLLER_B_URI]));
   });
 
   it("finds references starting from the declaration itself", () => {
@@ -54,7 +55,7 @@ describe("createReferencesHandler", () => {
       context: { includeDeclaration: false },
     });
 
-    expect(result).toHaveLength(2);
+    expect(result).toHaveLength(4);
   });
 
   it("includes the declaration when includeDeclaration is true", () => {
@@ -65,7 +66,7 @@ describe("createReferencesHandler", () => {
       context: { includeDeclaration: true },
     });
 
-    expect(result).toHaveLength(3);
+    expect(result).toHaveLength(5);
     expect(result?.some((l) => l.uri === MODEL_URI)).toBe(true);
   });
 

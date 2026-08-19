@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createConnection,
@@ -26,12 +25,11 @@ import {
 } from "./providers/rename";
 import { createCodeActionHandler } from "./providers/codeActions";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
+import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
 import { createPluginContext } from "./pluginContext";
 
-// `packages/server/src/index.ts` and the bundled `packages/server/dist/index.js`
-// sit at the same depth under the repo root, so this resolves correctly either way.
-const STUBS_ROOT = join(__dirname, "../../../vendor/phpstorm-stubs");
+const STUBS_ROOT = resolveStubsRoot(__dirname);
 
 /**
  * Starts the language server. Framework plugins (e.g. Laravel) must already be
@@ -79,12 +77,18 @@ export function startServer(): void {
   connection.onInitialized(() => {
     for (const root of workspaceRoots) indexWorkspace(root, symbolIndex);
 
-    try {
-      loadPhpCoreStubs(STUBS_ROOT, symbolIndex);
-    } catch (error) {
+    if (!STUBS_ROOT) {
       connection.console.warn(
-        `Fase 3.10: could not load PHP core stubs from ${STUBS_ROOT}: ${error}`,
+        "Fase 3.10: could not locate a vendor/phpstorm-stubs directory — native PHP symbols won't resolve",
       );
+    } else {
+      try {
+        loadPhpCoreStubs(STUBS_ROOT, symbolIndex);
+      } catch (error) {
+        connection.console.warn(
+          `Fase 3.10: could not load PHP core stubs from ${STUBS_ROOT}: ${error}`,
+        );
+      }
     }
 
     const [primaryRoot] = workspaceRoots;

@@ -4,33 +4,36 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
-			"type": "npm",
-			"script": "package:client",
+			"type": "shell",
+			"command": "npx",
+			"args": ["nx", "run", "client:package"],
 			"group": {
 				"kind": "build",
 				"isDefault": true
 			},
 			"problemMatcher": ["$tsc"],
-			"label": "npm: package:client"
+			"label": "build: package:client"
 		},
 		{
-			"type": "npm",
-			"script": "watch:tsc",
+			"type": "shell",
+			"command": "npx",
+			"args": ["nx", "watch", "--projects=server,shared,laravel-plugin", "--", "npx", "nx", "run-many", "-t", "build", "--projects=server,shared,laravel-plugin"],
 			"group": "build",
 			"problemMatcher": "$tsc-watch",
 			"isBackground": true,
-			"label": "npm: watch:tsc",
+			"label": "build: watch:tsc",
 			"presentation": {
 				"group": "watch",
 				"reveal": "never"
 			}
 		},
 		{
-			"type": "npm",
-			"script": "watch:esbuild",
+			"type": "shell",
+			"command": "npx",
+			"args": ["nx", "watch", "--projects=client", "--", "npx", "nx", "run", "client:bundle"],
 			"group": "build",
 			"isBackground": true,
-			"label": "npm: watch:esbuild",
+			"label": "build: watch:esbuild",
 			"presentation": {
 				"group": "watch",
 				"reveal": "never"

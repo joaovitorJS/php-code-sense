@@ -106,6 +106,37 @@ describe("walk", () => {
     expect(imports).toContainEqual({ alias: "Baz", fqn: "App\\Bar" });
   });
 
+  it("also records a `use` import's class-name segment as its own reference, for rename/find-references", () => {
+    // line 1 (0-based): "use App\Models\Post;" — "Post" starts at column 15, ends at 19.
+    const { ast } = parseDocument("file:///test.php", "<?php\nuse App\\Models\\Post;\n");
+    const { references } = walk(ast);
+    const ref = references.find((r) => r.kind === "use-import");
+    expect(ref).toEqual({
+      name: "\\App\\Models\\Post",
+      kind: "use-import",
+      range: { start: { line: 1, character: 15 }, end: { line: 1, character: 19 } },
+    });
+  });
+
+  it("only the class name (not the alias) is the `use-import` reference for an aliased import", () => {
+    // line 1 (0-based): "use App\Support\Helpers as H;" — "Helpers" starts at column 16, ends at 23.
+    const { ast } = parseDocument("file:///test.php", "<?php\nuse App\\Support\\Helpers as H;\n");
+    const { references } = walk(ast);
+    const ref = references.find((r) => r.kind === "use-import");
+    expect(ref).toEqual({
+      name: "\\App\\Support\\Helpers",
+      kind: "use-import",
+      range: { start: { line: 1, character: 16 }, end: { line: 1, character: 23 } },
+    });
+  });
+
+  it("records one `use-import` reference per item in a grouped use, each scoped to just its own name", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nuse App\\{Foo, Bar as Baz};\n");
+    const { references } = walk(ast);
+    const useImports = references.filter((r) => r.kind === "use-import");
+    expect(useImports.map((r) => r.name).sort()).toEqual(["\\App\\Bar", "\\App\\Foo"]);
+  });
+
   it("captures a `new` expression's class name as a reference", () => {
     const { ast } = parseDocument("file:///test.php", "<?php\nuse App\\Models\\Post;\n$p = new Post();\n");
     const { references } = walk(ast);
