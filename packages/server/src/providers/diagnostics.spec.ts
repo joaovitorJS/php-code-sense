@@ -106,9 +106,20 @@ describe("referenceDiagnostics", () => {
     expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!, [fakePlugin], pluginContext)).toEqual([]);
   });
 
-  it("skips a method-call whose receiver's type can't be inferred ($this, a chained call)", () => {
+  it("flags $this->method() too, resolved directly to the enclosing class", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\nclass Post {\n  public function f() {\n    $this->missing();\n  }\n}\n");
+    const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);
+    expect(diagnostics.some((d) => d.message.includes("missing") && d.message.includes("Post"))).toBe(true);
+  });
+
+  it("doesn't flag $this->method() when the method IS declared", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\nclass Post {\n  public function save() {}\n  public function f() {\n    $this->save();\n  }\n}\n");
+    expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
+  });
+
+  it("skips a method-call whose receiver's type can't be inferred (a chained call)", () => {
     const { index, crossFileIndex } = buildIndex(
-      "<?php\nclass Post {\n  public function f() {\n    $this->missing();\n  }\n}\nfunction g() {\n  $x = new Post();\n  $x->f()->alsoMissing();\n}\n",
+      "<?php\nclass Post {\n  public function f() { return $this; }\n}\nfunction g() {\n  $x = new Post();\n  $x->f()->alsoMissing();\n}\n",
     );
     expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
   });

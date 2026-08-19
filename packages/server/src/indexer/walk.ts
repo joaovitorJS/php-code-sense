@@ -103,10 +103,10 @@ export interface ReferenceEntry {
    * variable name, when the receiver is a plain `$variable` (e.g. `"post"` for
    * `$post->save()`, or `"this"` for `$this->save()`). `undefined` for
    * anything else a receiver could be (a chained call, a property access,
-   * ...). Note `"this"` is never actually resolvable today — it's never
-   * *assigned*, and type inference (Fase 3.8) only tracks assignments — so a
-   * consumer trying to infer its type will safely come up empty rather than
-   * guess, same limitation as completion's `$post->author()->` gap.
+   * ...). Note `"this"` is never actually *assigned*, so generic assignment-
+   * based type inference (Fase 3.8) can't resolve it on its own — a consumer
+   * needs to special-case it to the enclosing class directly (as Fase 7.2's
+   * diagnostics do), the same way `self` already resolves.
    */
   receiverVariableName?: string;
 }

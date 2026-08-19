@@ -88,6 +88,24 @@ function hasMagicMemberAccess(members: ReturnType<typeof getAllMembers>): boolea
   return members.some((member) => member.symbol.kind === "method" && ["__call", "__get", "__set"].includes(member.symbol.name));
 }
 
+// `$this` is never *assigned* (`inferVariableTypeAtPosition` only tracks
+// assignments), so it needs its own resolution: it's always the enclosing
+// class itself, exactly what `self` already means via `resolveReferenceFqn`.
+function receiverClassFqn(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fileIndex: FileIndex,
+  variableName: string,
+  position: { line: number; character: number },
+  containerClassName: string | undefined,
+): string | undefined {
+  if (variableName === "this") {
+    return containerClassName ? resolveReferenceFqn(fileIndex, "self", containerClassName) : undefined;
+  }
+  const type = inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, variableName, position, containerClassName);
+  return type?.kind === "class" ? type.name : undefined;
+}
+
 function isVirtualMethod(
   plugins: readonly FrameworkPlugin[],
   pluginContext: PluginContext | undefined,
@@ -103,11 +121,13 @@ function isVirtualMethod(
 /**
  * Fase 7.2: flags references the core can't resolve to anything real — an
  * unqualified class name, a bare function call, or a method call on a
- * variable whose type IS known. Deliberately conservative: a missed
- * diagnostic is far cheaper than a false one, so anything the core can't
- * confidently resolve (a dynamic `new $class()`/`$fn()`, a chained-call
- * receiver, `$this` — never actually *assigned*, so type inference has
- * nothing to trace) is silently skipped, not guessed at. A class with
+ * variable whose type IS known — `$this` included, resolved directly to the
+ * enclosing class (`receiverClassFqn`) since it's never actually *assigned*
+ * and type inference only tracks assignments. Deliberately conservative
+ * otherwise: a missed diagnostic is far cheaper than a false one, so
+ * anything else the core can't confidently resolve (a dynamic
+ * `new $class()`/`$fn()`, a chained-call receiver) is silently skipped, not
+ * guessed at. A class with
  * `__call`/`__get`/`__set` anywhere in its hierarchy, or a plugin-contributed
  * virtual member (e.g. Eloquent's `$fillable` columns), suppresses the
  * corresponding method-call diagnostic — those really do exist at runtime.
@@ -151,7 +171,7 @@ export function referenceDiagnostics(
     }
 
     if (reference.kind === "method-call" && reference.receiverVariableName) {
-      const receiverType = inferVariableTypeAtPosition(
+      const receiverFqn = receiverClassFqn(
         symbolIndex,
         crossFileIndex,
         fileIndex,
@@ -159,18 +179,18 @@ export function referenceDiagnostics(
         reference.range.start,
         reference.containerClassName,
       );
-      if (receiverType?.kind !== "class") continue;
+      if (!receiverFqn) continue;
 
-      const members = getAllMembers(symbolIndex, crossFileIndex, receiverType.name);
+      const members = getAllMembers(symbolIndex, crossFileIndex, receiverFqn);
       if (hasMagicMemberAccess(members)) continue;
       if (members.some((member) => member.symbol.kind === "method" && member.symbol.name === reference.name)) continue;
-      if (isVirtualMethod(plugins, pluginContext, receiverType.name, reference.name)) continue;
+      if (isVirtualMethod(plugins, pluginContext, receiverFqn, reference.name)) continue;
 
-      const data: MissingMethodData = { fqn: receiverType.name, methodName: reference.name };
+      const data: MissingMethodData = { fqn: receiverFqn, methodName: reference.name };
       diagnostics.push({
         severity: DiagnosticSeverity.Warning,
         range: reference.range,
-        message: `Método "${reference.name}" não encontrado em ${receiverType.name}.`,
+        message: `Método "${reference.name}" não encontrado em ${receiverFqn}.`,
         source: SOURCE,
         code: MISSING_METHOD_CODE,
         data,

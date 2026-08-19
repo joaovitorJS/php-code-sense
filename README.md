@@ -412,24 +412,27 @@ funcionando.
 deliberado pra falso-negativo em vez de falso-positivo — deixar de avisar
 custa bem menos que um aviso errado. Concretamente, ficam de fora (sem
 diagnóstico, não travam nada): `new $classeDinamica()`/`$fn()` (nome não é uma
-string literal), o receptor de uma chamada encadeada (`$post->autor()->x()`),
-e `$this` (nunca é de fato *atribuído*, e a inferência de tipo — Fase 3.8 — só
-rastreia atribuições). Uma classe com `__call`/`__get`/`__set` em qualquer
-ponto da hierarquia, ou um membro virtual contribuído por plugin (ex: colunas
-`$fillable` do Eloquent), suprime o diagnóstico de método daquela classe
-inteira — de outro modo, todo Model Eloquent apareceria cheio de "método não
-encontrado" nos atributos mágicos. `implements Foo`/`extends` de interface/
-`use Trait;` também não são cobertos: `walk.ts` nunca capturou esses nomes
-como referências navegáveis (só o `extends` de classe é) — pré-existente,
-não nasceu nesta fase.
+string literal), e o receptor de uma chamada encadeada (`$post->autor()->x()`).
+`$this->metodo()` **é** verificado — apesar de `$this` nunca ser de fato
+*atribuído* (a inferência de tipo genérica da Fase 3.8 só rastreia
+atribuições), ele é resolvido à parte direto pra classe que envolve o método,
+do mesmo jeito que `self` já resolve. Uma classe com `__call`/`__get`/`__set`
+em qualquer ponto da hierarquia, ou um membro virtual contribuído por plugin
+(ex: colunas `$fillable` do Eloquent), suprime o diagnóstico de método
+daquela classe inteira — de outro modo, todo Model Eloquent apareceria cheio
+de "método não encontrado" nos atributos mágicos. `implements Foo`/`extends`
+de interface/`use Trait;` também não são cobertos: `walk.ts` nunca capturou
+esses nomes como referências navegáveis (só o `extends` de classe é) —
+pré-existente, não nasceu nesta fase.
 
 Isso expôs mais uma lacuna real de wiring: `visitCall` (Fase 5/6) só capturava
 o nome da classe em `Post::metodo()` (via o "name" aninhado no `staticlookup`)
 e nunca capturou `$x->metodo()` como referência nenhuma — não havia dado
 algum pra checar. Novo `ReferenceKind: "method-call"`, guardando o nome do
-método e (só quando o receptor é uma variável simples, tipo `$post`, nunca um
-encadeamento) o nome dessa variável — reaproveitado por `inferVariableTypeAtPosition`
-(a mesma inferência de tipo da Fase 3.8/3.11) pra saber a classe do receptor.
+método e (quando o receptor é uma variável simples, `$post` ou `$this`, nunca
+um encadeamento) o nome dessa variável — reaproveitado por
+`inferVariableTypeAtPosition` (a mesma inferência de tipo da Fase 3.8/3.11)
+pra variáveis normais, com `$this` resolvido à parte.
 
 Rename reaproveita majoritariamente o mesmo casamento por FQN do Find
 References (Fase 2.6) — só troca `Location` por `TextEdit` — mas ficou restrito
