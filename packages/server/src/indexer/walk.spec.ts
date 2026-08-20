@@ -130,6 +130,22 @@ describe("walk", () => {
     });
   });
 
+  it("captures a require/include with a plain string-literal target as an include-path reference (Fase 12)", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nrequire 'bootstrap.php';\ninclude_once 'helpers.php';\n",
+    );
+    const { references } = walk(ast);
+    const includePaths = references.filter((r) => r.kind === "include-path");
+    expect(includePaths.map((r) => r.name)).toEqual(["bootstrap.php", "helpers.php"]);
+  });
+
+  it("does not capture a require/include whose target is a dynamic expression, not a plain string literal", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nrequire __DIR__ . '/bootstrap.php';\n");
+    const { references } = walk(ast);
+    expect(references.some((r) => r.kind === "include-path")).toBe(false);
+  });
+
   it("records one `use-import` reference per item in a grouped use, each scoped to just its own name", () => {
     const { ast } = parseDocument("file:///test.php", "<?php\nuse App\\{Foo, Bar as Baz};\n");
     const { references } = walk(ast);
@@ -402,7 +418,9 @@ describe("walk", () => {
   it("captures a `new` assignment's source", () => {
     const { ast } = parseDocument("file:///test.php", "<?php\n$post = new Post();\n");
     const { assignments } = walk(ast);
-    expect(assignments).toEqual([{ variableName: "post", range: expect.anything(), source: { kind: "new", className: "Post" } }]);
+    expect(assignments).toEqual([
+      { variableName: "post", range: expect.anything(), variableRange: expect.anything(), source: { kind: "new", className: "Post" } },
+    ]);
   });
 
   it("captures a function-call and static-method-call assignment source", () => {

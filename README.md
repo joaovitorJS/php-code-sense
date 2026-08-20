@@ -687,18 +687,49 @@ https://docs.devsense.com/vscode/): features de LSP modernas que reaproveitam
 o motor de tipos/indexador já existentes, sem exigir conhecimento novo de
 linguagem — só providers novos consumindo o que já foi construído.
 
-- [ ] `textDocument/inlayHint` — tipo inferido e nome de parâmetro inline no
+- [x] `textDocument/inlayHint` — tipo inferido e nome de parâmetro inline no
       editor, direto de `inferVariableTypeAtPosition`/`findMethodReturnType`
-- [ ] `textDocument/selectionRange` (Smart Select) — expandir/encolher
+- [x] `textDocument/selectionRange` (Smart Select) — expandir/encolher
       seleção pela árvore sintática
-- [ ] Code Lens — contagem de referências, indicador de override, uso de
+- [x] Code Lens — contagem de referências, indicador de override, uso de
       trait
-- [ ] Document Links — `require`/`include`/`@see` clicáveis
-- [ ] `textDocument/implementation` dedicado — hoje só temos via
+- [x] Document Links — `require`/`include`/`@see` clicáveis
+- [x] `textDocument/implementation` dedicado — hoje só temos via
       find-references de implements/extends (Fase 9)
 
 **Marco:** a extensão passa a "parecer" tão moderna quanto Intelephense/
 DevSense na superfície do editor, sem nenhuma mudança no motor de tipos.
+
+**Achados que mudaram o desenho:** não existe (nem existia antes) nenhum
+índice invertido "quem referencia/implementa X" — todo provider novo segue o
+mesmo padrão de `references.ts`/`rename.ts`, escaneando
+`symbolIndex.allFileIndexes()` sob demanda, só cuidando de fazer UMA passada
+por request (o Code Lens de contagem de referências monta um `Map<fqn, N>`
+numa única varredura, em vez de rescanear por símbolo). "Find implementations"
+não precisou de nenhuma travessia nova: `isSameOrDescendantOf` (Fase 3.11) já
+caminha de baixo pra cima (um descendente perguntando se alcança um
+ancestral); iterar todo símbolo classlike indexado e reutilizar essa mesma
+função basta pra achar quem implementa/estende um alvo, e checar overrides de
+método é o mesmo, um nível mais fundo. `selectionRange` é o primeiro provider
+do projeto que precisa da AST bruta (nó pai/filho de verdade) — como o
+`Program` do `php-parser` nunca fica retido depois de indexar, ele re-parseia
+sob demanda e anda pela árvore genericamente (mesmo espírito da travessia de
+fallback que `walk.ts` já usa: itera as próprias chaves do nó, recursa em
+qualquer valor que pareça nó). `@see` exigiu ensinar `docblock.ts` a carregar
+posição (`parseDocBlock` agora aceita a linha inicial do comentário), e
+`require`/`include`/`require_once`/`include_once` viraram um novo
+`ReferenceKind` (`"include-path"`) no indexador — só quando o alvo é um
+literal string simples, mesmo tipo de corte que o projeto já aceita em outros
+lugares (ex: `config()` aninhado, Fase 10) em vez de avaliar expressões
+dinâmicas (`__DIR__ . '...'`).
+
+Gaps aceitos: contagem de referências do Code Lens só em símbolos top-level,
+não por método (custaria resolver o receptor de toda `method-call` do
+workspace pra cada método de um arquivo); hint de nome de parâmetro só
+funciona pra métodos/funções *realmente declarados* (mesma limitação que
+`signatureHelp.ts` já tinha — um método só existente via `@method` mágico de
+docblock, ex: `Post::find()`, não ganha hint de parâmetro, só de tipo);
+clique nos Code Lens é só informativo (sem `executeCommand` novo).
 
 ### Fase 13 — Refatoração e code actions avançadas
 

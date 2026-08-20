@@ -5,7 +5,7 @@ import { resolveBareNameFqn } from "./nameResolution";
 import { parseType, type PhpType } from "../types/phpType";
 
 export type SymbolKind = "class" | "interface" | "trait" | "enum" | "function" | "method" | "property" | "constant" | "variable";
-export type ReferenceKind = "call" | "name" | "variable" | "string-argument" | "method-call" | "use-import";
+export type ReferenceKind = "call" | "name" | "variable" | "string-argument" | "method-call" | "use-import" | "include-path";
 
 export interface SymbolModifiers {
   visibility?: "public" | "protected" | "private";
@@ -82,7 +82,7 @@ export interface IndexedSymbol {
 }
 
 export interface ReferenceEntry {
-  /** For `kind: "string-argument"` — the string literal's own value, not an identifier name. */
+  /** For `kind: "string-argument"`/`"include-path"` — the string literal's own value, not an identifier name. */
   name: string;
   range: Range;
   kind: ReferenceKind;
@@ -175,7 +175,10 @@ export type AssignmentSource =
 
 export interface AssignmentEntry {
   variableName: string;
+  /** The whole assignment statement's range (`$x = new Post()`, left through right side). */
   range: Range;
+  /** Fase 12 — just the left-hand `$variableName`'s own span, e.g. for placing an inlay type hint right after the variable name rather than at the end of the whole statement. */
+  variableRange: Range;
   containerClassName?: string;
   source: AssignmentSource;
 }
@@ -203,14 +206,16 @@ interface PhpLocation {
 }
 type AnyNode = Record<string, unknown> & { kind?: string; loc?: PhpLocation | null };
 
-function toRange(loc: PhpLocation): Range {
+/** Fase 12: exported so providers that need to convert a raw `php-parser` node's `.loc` themselves (`selectionRange.ts`) don't reimplement this. */
+export function toRange(loc: PhpLocation): Range {
   return {
     start: { line: loc.start.line - 1, character: loc.start.column },
     end: { line: loc.end.line - 1, character: loc.end.column },
   };
 }
 
-function isNode(value: unknown): value is AnyNode {
+/** Fase 12: exported for the same reason as `toRange` — `selectionRange.ts` walks raw nodes generically, same duck-typing this file already relies on. */
+export function isNode(value: unknown): value is AnyNode {
   return typeof value === "object" && value !== null && typeof (value as AnyNode).kind === "string";
 }
 
@@ -280,7 +285,7 @@ function docBlockOf(node: AnyNode): DocBlock | undefined {
   if (!Array.isArray(comments) || comments.length === 0) return undefined;
   const last: unknown = comments[comments.length - 1];
   if (!isNode(last) || last.kind !== "commentblock" || typeof last.value !== "string") return undefined;
-  return parseDocBlock(last.value);
+  return parseDocBlock(last.value, last.loc ? last.loc.start.line - 1 : undefined);
 }
 
 // `['title', 'body']` → ["title", "body"]; `undefined` for anything not a
@@ -839,16 +844,33 @@ export function walk(program: Program): WalkResult {
 
   function visitAssign(node: AnyNode, containerName: string | undefined): void {
     const left = node.left;
-    if (isNode(left) && left.kind === "variable" && typeof left.name === "string" && node.loc) {
+    if (isNode(left) && left.kind === "variable" && typeof left.name === "string" && node.loc && left.loc) {
       assignments.push({
         variableName: left.name,
         range: toRange(node.loc),
+        variableRange: toRange(left.loc),
         containerClassName: currentClassName,
         source: describeAssignmentSource(node.right),
       });
     }
     visitNode(node.left, containerName);
     visitNode(node.right, containerName);
+  }
+
+  // Fase 12: `require`/`require_once`/`include`/`include_once` — only when the
+  // target is a plain string literal (not a dynamic expression like
+  // `__DIR__ . '/foo.php'` or a variable), same kind of cut the project
+  // already accepts elsewhere (e.g. Fase 10's one-level-deep `config()`
+  // nesting) rather than evaluating arbitrary expressions. Reuses
+  // `ReferenceEntry`/`"include-path"` instead of a new structure — a
+  // `documentLink.ts` provider resolves the literal path relative to this
+  // file's own directory.
+  function visitInclude(node: AnyNode, containerName: string | undefined): void {
+    const target = node.target;
+    if (isNode(target) && target.kind === "string" && typeof target.value === "string" && target.loc) {
+      references.push({ name: target.value, range: toRange(target.loc), kind: "include-path", containerClassName: currentClassName });
+    }
+    visitNode(target, containerName);
   }
 
   // Reached via generic fallback traversal wherever a bare class/type name
@@ -992,6 +1014,9 @@ export function walk(program: Program): WalkResult {
         return;
       case "assign":
         visitAssign(node, containerName);
+        return;
+      case "include":
+        visitInclude(node, containerName);
         return;
       default:
         // Generic fallback for every other expression/statement kind (bin, return,

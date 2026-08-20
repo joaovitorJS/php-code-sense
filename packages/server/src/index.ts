@@ -28,6 +28,11 @@ import { createCodeActionHandler } from "./providers/codeActions";
 import { createWorkspaceSymbolHandler } from "./providers/workspaceSymbol";
 import { createDocumentSymbolHandler } from "./providers/documentSymbol";
 import { createSignatureHelpHandler } from "./providers/signatureHelp";
+import { createInlayHintHandler } from "./providers/inlayHint";
+import { createSelectionRangeHandler } from "./providers/selectionRange";
+import { createCodeLensHandler } from "./providers/codeLens";
+import { createDocumentLinkHandler } from "./providers/documentLink";
+import { createImplementationHandler } from "./providers/implementation";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
@@ -92,6 +97,11 @@ export function startServer(): void {
         workspaceSymbolProvider: true,
         documentSymbolProvider: true,
         signatureHelpProvider: { triggerCharacters: ["(", ","] },
+        inlayHintProvider: true,
+        selectionRangeProvider: true,
+        codeLensProvider: {},
+        documentLinkProvider: {},
+        implementationProvider: true,
       },
     };
   });
@@ -307,6 +317,22 @@ export function startServer(): void {
     const { plugins, pluginContext } = activePlugins();
     return createSignatureHelpHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
   });
+  connection.languages.inlayHint.on((params) => {
+    const { plugins, pluginContext } = activePlugins();
+    return createInlayHintHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+  });
+  connection.onSelectionRanges((params) =>
+    createSelectionRangeHandler(getDocumentText)(params),
+  );
+  connection.onCodeLens((params) =>
+    createCodeLensHandler(symbolIndex, crossFileIndex)(params),
+  );
+  connection.onDocumentLinks((params) =>
+    createDocumentLinkHandler(symbolIndex, crossFileIndex)(params),
+  );
+  connection.onImplementation((params) =>
+    createImplementationHandler(symbolIndex, crossFileIndex)(params),
+  );
 
   documents.listen(connection);
   connection.listen();

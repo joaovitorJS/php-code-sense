@@ -58,6 +58,23 @@ describe("parseDocBlock", () => {
 
   it("returns empty collections for a docblock with no recognized tags", () => {
     const doc = parseDocBlock("/**\n * Just a description, no tags.\n */");
-    expect(doc).toEqual({ params: [], properties: [], methods: [] });
+    expect(doc).toEqual({ params: [], properties: [], methods: [], see: [] });
+  });
+
+  it("reads @see targets, keeping only the class part of Class::method(), without a range when no startLine is given", () => {
+    const doc = parseDocBlock("/**\n * @see App\\Models\\Post\n * @see App\\Models\\Comment::create()\n */");
+    expect(doc.see).toEqual([
+      { target: "App\\Models\\Post", range: undefined },
+      { target: "App\\Models\\Comment", range: undefined },
+    ]);
+  });
+
+  it("computes an absolute range for @see when given the comment's own start line", () => {
+    const doc = parseDocBlock("/**\n * @see App\\Models\\Post\n */", 10);
+    // line 0: "/**", line 1: " * @see App\Models\Post" (startLine + 1 = 11), line 2: " */"
+    // "App\Models\Post" starts right after " * @see " (8 chars) and is 15 chars long.
+    expect(doc.see).toEqual([
+      { target: "App\\Models\\Post", range: { start: { line: 11, character: 8 }, end: { line: 11, character: 23 } } },
+    ]);
   });
 });

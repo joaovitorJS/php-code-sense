@@ -34,7 +34,8 @@ function activeParameterIndex(site: CallSiteEntry, position: Position): number {
   return site.argumentRanges.filter((range) => isBeforeOrAt(range.end, position)).length;
 }
 
-function resolveTargetSymbol(
+/** Fase 12: exported so `inlayHint.ts` can reuse the exact same "what does this call site actually call" resolution for parameter-name hints, instead of duplicating it. */
+export function resolveTargetSymbol(
   symbolIndex: SymbolIndex,
   crossFileIndex: CrossFileIndex,
   fileIndex: FileIndex,

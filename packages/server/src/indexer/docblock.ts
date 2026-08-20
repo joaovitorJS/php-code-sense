@@ -1,6 +1,14 @@
+import type { Range } from "vscode-languageserver/node";
+
 export interface DocParamTag {
   name: string;
   type: string;
+}
+
+/** Fase 12: an `@see` reference — `target` is the class (optionally `Class::method`, in which case only `Class` is kept) it points to. `range` is only set when `parseDocBlock` was given the comment's own start line — the span of just the target text within its source line, for a Document Link. */
+export interface DocSeeTag {
+  target: string;
+  range?: Range;
 }
 
 export interface DocPropertyTag {
@@ -24,6 +32,8 @@ export interface DocBlock {
   /** IDE-helper style magic members (`barryvdh/laravel-ide-helper` convention) — Fase 4 territory, captured here since it's still just docblock reading. */
   properties: DocPropertyTag[];
   methods: DocMethodTag[];
+  /** Fase 12 — every `@see` tag, in source order. */
+  see: DocSeeTag[];
 }
 
 // One type "word": optional `?` nullable prefix, a name (namespaced via `\`), an
@@ -38,6 +48,10 @@ const RETURN_RE = new RegExp(`^@return\\s+(${TYPE_EXPR})`);
 const VAR_RE = new RegExp(`^@var\\s+(${TYPE_EXPR})`);
 const PROPERTY_RE = new RegExp(`^@(property-read|property-write|property)\\s+(${TYPE_EXPR})\\s+(\\$\\w+)`);
 const METHOD_RE = new RegExp(`^@method\\s+(static\\s+)?(${TYPE_EXPR})\\s+(\\w+)\\s*\\(([^)]*)\\)`);
+// `@see Foo`, `@see Foo::bar`, `@see Foo::bar()` — only the class part is kept; a
+// method suffix (if any) is matched but discarded, same as `firstArgumentClassName`
+// discards a relation's method name elsewhere in the project.
+const SEE_RE = /^@see\s+([\w\\]+)(?:::\w+(?:\(\))?)?/;
 
 function stripDelimiters(raw: string): string[] {
   return raw
@@ -53,11 +67,23 @@ function stripDelimiters(raw: string): string[] {
  * `"array<int, string>"`, `"?Foo"`) — turning that text into a structured
  * representation is Fase 3.6's job (the internal type model); this stage only
  * has to read it back without truncating at the first `|`/`&`/`<`.
+ *
+ * Fase 12: `startLine` (the comment's own 0-based LSP start line, when the
+ * caller has it — `walk.ts`'s `docBlockOf` passes the comment node's own
+ * `.loc`) lets `@see` tags carry a `range` for Document Links. Every other
+ * tag stays position-less (they've never needed one), so `raw.split("\n")`
+ * (the *un*-stripped lines, index-aligned with `stripDelimiters`' output —
+ * both just split on `\n`) is only consulted for the `@see` branch, to find
+ * the target text's real column in the original source line.
  */
-export function parseDocBlock(raw: string): DocBlock {
-  const doc: DocBlock = { params: [], properties: [], methods: [] };
+export function parseDocBlock(raw: string, startLine?: number): DocBlock {
+  const doc: DocBlock = { params: [], properties: [], methods: [], see: [] };
+  const strippedLines = stripDelimiters(raw);
+  const rawLines = raw.split("\n");
 
-  for (const line of stripDelimiters(raw)) {
+  for (let index = 0; index < strippedLines.length; index++) {
+    const line = strippedLines[index];
+
     const param = PARAM_RE.exec(line);
     if (param) {
       doc.params.push({ type: param[1], name: param[2] });
@@ -85,6 +111,18 @@ export function parseDocBlock(raw: string): DocBlock {
     const method = METHOD_RE.exec(line);
     if (method) {
       doc.methods.push({ isStatic: Boolean(method[1]), returnType: method[2], name: method[3], params: method[4].trim() });
+      continue;
+    }
+
+    const see = SEE_RE.exec(line);
+    if (see) {
+      const target = see[1];
+      const character = rawLines[index]?.indexOf(target) ?? -1;
+      const range: Range | undefined =
+        startLine !== undefined && character !== -1
+          ? { start: { line: startLine + index, character }, end: { line: startLine + index, character: character + target.length } }
+          : undefined;
+      doc.see.push({ target, range });
     }
   }
 

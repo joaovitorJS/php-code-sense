@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * @property int $id
+ * @see \App\Models\Post
  */
 class Comment extends Model
 {
