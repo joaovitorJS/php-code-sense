@@ -21,4 +21,9 @@ class Post extends Model
     public function publish(): void
     {
     }
+
+    public function comments()
+    {
+        return $this->hasMany(Comment::class);
+    }
 }

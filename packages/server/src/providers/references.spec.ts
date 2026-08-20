@@ -99,11 +99,13 @@ describe("createReferencesHandler against fixtures/minimal-laravel-app", () => {
     const postModelUri = pathToFileURL(`${FIXTURE_ROOT}/app/Models/Post.php`).href;
     // Fase 3.2's fixture (PostRepository.php) also calls Post::all() — one more legitimate reference site.
     const postRepositoryUri = pathToFileURL(`${FIXTURE_ROOT}/app/Support/PostRepository.php`).href;
+    // Fase 10.1's fixture (Comment.php) references Post::class in its belongsTo(Post::class) relation.
+    const commentModelUri = pathToFileURL(`${FIXTURE_ROOT}/app/Models/Comment.php`).href;
 
     // Tally by file rather than assert an exact ordered list — PostController.php
     // itself gains more Post:: reference sites as later sub-fases add fixture methods.
     const uris = result?.map((l) => l.uri) ?? [];
-    expect(new Set(uris)).toEqual(new Set([commentControllerUri, postControllerUri, postModelUri, postRepositoryUri]));
+    expect(new Set(uris)).toEqual(new Set([commentControllerUri, postControllerUri, postModelUri, postRepositoryUri, commentModelUri]));
     expect(uris.filter((u) => u === postControllerUri).length).toBeGreaterThanOrEqual(1);
   });
 });

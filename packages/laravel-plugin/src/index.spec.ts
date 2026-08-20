@@ -13,6 +13,9 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     getCallDataKeys: () => [],
     getDocumentText: () => undefined,
     relativePathOf: () => undefined,
+    findEnclosingMethodName: () => undefined,
+    getMethodReturnCall: () => undefined,
+    getOwnMethodNames: () => [],
     ...overrides,
   };
 }
@@ -43,10 +46,9 @@ describe("laravelPlugin", () => {
       getPropertyStringArrayValues: () => ["title", "body"],
     });
 
-    expect(laravelPlugin.provideVirtualMembers?.("App\\Models\\Post", context)).toEqual([
-      { name: "title", kind: "property" },
-      { name: "body", kind: "property" },
-    ]);
+    const members = laravelPlugin.provideVirtualMembers?.("App\\Models\\Post", context) ?? [];
+    expect(members).toContainEqual({ name: "title", kind: "property" });
+    expect(members).toContainEqual({ name: "body", kind: "property" });
   });
 
   it("resolveMagicString resolves route/view/config/__ helpers", () => {

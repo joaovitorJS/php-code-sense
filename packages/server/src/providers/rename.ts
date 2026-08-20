@@ -1,3 +1,4 @@
+import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { Position, PrepareRenameParams, Range, RenameParams, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
 import { classNameOf, findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import { fqnOf } from "../indexer/nameResolution";
@@ -48,6 +49,8 @@ function resolveRenameHit(
   crossFileIndex: CrossFileIndex | undefined,
   uri: string,
   position: Position,
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
 ): RenameHit | undefined {
   const fileIndex = index.getFileIndex(uri);
   if (!fileIndex) return undefined;
@@ -92,6 +95,8 @@ function resolveRenameHit(
       reference.receiverVariableName,
       reference.range.start,
       reference.containerClassName,
+      plugins,
+      pluginContext,
     );
     if (!receiverFqn) return undefined;
 
@@ -118,16 +123,26 @@ function resolveRenameHit(
   return undefined;
 }
 
-export function createPrepareRenameHandler(index: SymbolIndex, crossFileIndex?: CrossFileIndex) {
+export function createPrepareRenameHandler(
+  index: SymbolIndex,
+  crossFileIndex?: CrossFileIndex,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+) {
   return (params: PrepareRenameParams): { range: Range; placeholder: string } | undefined => {
-    const hit = resolveRenameHit(index, crossFileIndex, params.textDocument.uri, params.position);
+    const hit = resolveRenameHit(index, crossFileIndex, params.textDocument.uri, params.position, plugins, pluginContext);
     return hit ? { range: hit.range, placeholder: hit.placeholder } : undefined;
   };
 }
 
-export function createRenameHandler(index: SymbolIndex, crossFileIndex?: CrossFileIndex) {
+export function createRenameHandler(
+  index: SymbolIndex,
+  crossFileIndex?: CrossFileIndex,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+) {
   return (params: RenameParams): WorkspaceEdit | undefined => {
-    const hit = resolveRenameHit(index, crossFileIndex, params.textDocument.uri, params.position);
+    const hit = resolveRenameHit(index, crossFileIndex, params.textDocument.uri, params.position, plugins, pluginContext);
     if (!hit) return undefined;
 
     const changes: Record<string, TextEdit[]> = {};
@@ -210,6 +225,8 @@ export function createRenameHandler(index: SymbolIndex, crossFileIndex?: CrossFi
             reference.receiverVariableName,
             reference.range.start,
             reference.containerClassName,
+            plugins,
+            pluginContext,
           );
           if (!receiverFqn) continue;
 

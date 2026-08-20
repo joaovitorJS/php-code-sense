@@ -1,3 +1,4 @@
+import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import { classNameOf, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
 import { parseType, type PhpType } from "./phpType";
@@ -41,6 +42,32 @@ export function inferFunctionCallType(
   return found?.symbol.kind === "function" ? found.symbol.returnType : undefined;
 }
 
+/**
+ * Fase 10: when the core's own resolution (a real declared member, or a
+ * docblock `@method`/`@property` magic tag) finds nothing, ask each
+ * registered plugin's `provideVirtualMembers` — e.g. how an Eloquent
+ * relation method (`hasMany`/`belongsTo`) or a common query-builder method
+ * ends up resolvable, without this module knowing either exists. A
+ * `self`/`static` virtual type is resolved against `fqn` the same way a
+ * declared/docblock one already is.
+ */
+function resolveVirtualMemberType(
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
+  fqn: string,
+  memberName: string,
+  memberKind: "method" | "property",
+): PhpType | undefined {
+  if (!pluginContext) return undefined;
+  for (const plugin of plugins) {
+    const member = (plugin.provideVirtualMembers?.(fqn, pluginContext) ?? []).find(
+      (candidate) => candidate.kind === memberKind && candidate.name === memberName,
+    );
+    if (member?.type) return resolveSelfStatic(parseType(member.type), fqn);
+  }
+  return undefined;
+}
+
 function targetFileAndContainer(
   symbolIndex: SymbolIndex,
   crossFileIndex: CrossFileIndex,
@@ -60,9 +87,16 @@ function targetFileAndContainer(
  * (Eloquent/Laravel magic statics/instance calls, e.g. `Post::find()`).
  * Shared by both the static-call case here and instance-call propagation (3.8).
  */
-export function findMethodReturnType(symbolIndex: SymbolIndex, crossFileIndex: CrossFileIndex, fqn: string, methodName: string): PhpType | undefined {
+export function findMethodReturnType(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fqn: string,
+  methodName: string,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+): PhpType | undefined {
   const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, fqn);
-  if (!targetFile) return undefined;
+  if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, fqn, methodName, "method");
 
   const method = targetFile.symbols.find(
     (symbol) => symbol.kind === "method" && symbol.containerName === containerShortName && symbol.name === methodName,
@@ -73,7 +107,9 @@ export function findMethodReturnType(symbolIndex: SymbolIndex, crossFileIndex: C
     (symbol) => !symbol.containerName && symbol.name === containerShortName,
   );
   const magicMethod = containerSymbol?.docBlock?.methods.find((m) => m.name === methodName);
-  return magicMethod ? resolveSelfStatic(parseType(magicMethod.returnType), fqn) : undefined;
+  if (magicMethod) return resolveSelfStatic(parseType(magicMethod.returnType), fqn);
+
+  return resolveVirtualMemberType(plugins, pluginContext, fqn, methodName, "method");
 }
 
 /**
@@ -82,9 +118,16 @@ export function findMethodReturnType(symbolIndex: SymbolIndex, crossFileIndex: C
  * docblock tags (Eloquent/Laravel magic accessors). Used by 3.8's instance
  * property-access propagation.
  */
-export function findPropertyType(symbolIndex: SymbolIndex, crossFileIndex: CrossFileIndex, fqn: string, propertyName: string): PhpType | undefined {
+export function findPropertyType(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fqn: string,
+  propertyName: string,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+): PhpType | undefined {
   const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, fqn);
-  if (!targetFile) return undefined;
+  if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, fqn, propertyName, "property");
 
   const property = targetFile.symbols.find(
     (symbol) => symbol.kind === "property" && symbol.containerName === containerShortName && symbol.name === propertyName,
@@ -95,7 +138,9 @@ export function findPropertyType(symbolIndex: SymbolIndex, crossFileIndex: Cross
     (symbol) => !symbol.containerName && symbol.name === containerShortName,
   );
   const magicProperty = containerSymbol?.docBlock?.properties.find((p) => p.name === `$${propertyName}`);
-  return magicProperty ? parseType(magicProperty.type) : undefined;
+  if (magicProperty) return parseType(magicProperty.type);
+
+  return resolveVirtualMemberType(plugins, pluginContext, fqn, propertyName, "property");
 }
 
 /**
@@ -109,7 +154,9 @@ export function inferStaticMethodCallType(
   className: string,
   methodName: string,
   containerClassName?: string,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
 ): PhpType | undefined {
   const fqn = resolveReferenceFqn(fileIndex, className, containerClassName);
-  return findMethodReturnType(symbolIndex, crossFileIndex, fqn, methodName);
+  return findMethodReturnType(symbolIndex, crossFileIndex, fqn, methodName, plugins, pluginContext);
 }

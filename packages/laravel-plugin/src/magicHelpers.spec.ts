@@ -1,6 +1,6 @@
 import type { PluginContext, SymbolLocation } from "@php-code-sense/shared";
 import { describe, expect, it } from "vitest";
-import { resolveLaravelMagicString } from "./magicHelpers";
+import { provideEnvCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
 
 const FROM: SymbolLocation = { uri: "file:///caller.php", line: 0, character: 0 };
 
@@ -15,6 +15,9 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     getCallDataKeys: () => [],
     getDocumentText: () => undefined,
     relativePathOf: () => undefined,
+    findEnclosingMethodName: () => undefined,
+    getMethodReturnCall: () => undefined,
+    getOwnMethodNames: () => [],
     ...overrides,
   };
 }
@@ -79,5 +82,90 @@ describe("resolveLaravelMagicString", () => {
   it("returns undefined for a function name it doesn't recognize", () => {
     const context = stubContext({});
     expect(resolveLaravelMagicString({ functionName: "dd", argumentIndex: 0, value: "whatever" }, FROM, context)).toBeUndefined();
+  });
+
+  it("Fase 10.3: config(file.key) navigates to the key's own line when there's exactly one nested segment", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === "config/app.php" ? { uri: "file:///config/app.php", line: 0, character: 0 } : undefined),
+      getDocumentText: (uri) => (uri === "file:///config/app.php" ? "<?php\nreturn [\n    'name' => env('APP_NAME'),\n];\n" : undefined),
+    });
+
+    const result = resolveLaravelMagicString({ functionName: "config", argumentIndex: 0, value: "app.name" }, FROM, context);
+    expect(result).toEqual({ uri: "file:///config/app.php", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 0 } } });
+  });
+
+  it("Fase 10.3: config(file.a.b) — more than one nested segment falls back to just the file", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === "config/services.php" ? { uri: "file:///config/services.php", line: 0, character: 0 } : undefined),
+      getDocumentText: () => "<?php\nreturn ['stripe' => ['key' => 'x']];\n",
+    });
+
+    const result = resolveLaravelMagicString({ functionName: "config", argumentIndex: 0, value: "services.stripe.key" }, FROM, context);
+    expect(result).toEqual({ uri: "file:///config/services.php", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } });
+  });
+
+  it("Fase 10.4: env(KEY) navigates to the KEY= line in .env", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === ".env" ? { uri: "file:///.env", line: 0, character: 0 } : undefined),
+      getDocumentText: (uri) => (uri === "file:///.env" ? "APP_NAME=Laravel\nAPP_ENV=local\n" : undefined),
+    });
+
+    const result = resolveLaravelMagicString({ functionName: "env", argumentIndex: 0, value: "APP_ENV" }, FROM, context);
+    expect(result).toEqual({ uri: "file:///.env", range: { start: { line: 1, character: 0 }, end: { line: 1, character: 0 } } });
+  });
+
+  it("Fase 10.4: env(KEY) falls back to .env.example when .env doesn't exist", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === ".env.example" ? { uri: "file:///.env.example", line: 0, character: 0 } : undefined),
+      getDocumentText: (uri) => (uri === "file:///.env.example" ? "APP_NAME=Laravel\n" : undefined),
+    });
+
+    const result = resolveLaravelMagicString({ functionName: "env", argumentIndex: 0, value: "APP_NAME" }, FROM, context);
+    expect(result?.uri).toBe("file:///.env.example");
+  });
+
+  it("Fase 10.4: env(KEY) returns undefined when neither .env nor .env.example exist", () => {
+    const context = stubContext({});
+    expect(resolveLaravelMagicString({ functionName: "env", argumentIndex: 0, value: "APP_NAME" }, FROM, context)).toBeUndefined();
+  });
+});
+
+describe("provideEnvCompletionItems", () => {
+  const ENV_TEXT = "APP_NAME=Laravel\nAPP_ENV=local\nAPP_DEBUG=true\n";
+
+  it("lists .env keys matching the partial typed inside env('...')", () => {
+    const context = stubContext({
+      getDocumentText: (uri) => (uri === "file:///a.php" ? "env('APP_N" : uri === "file:///.env" ? ENV_TEXT : undefined),
+      resolveWorkspaceFile: (path) => (path === ".env" ? { uri: "file:///.env", line: 0, character: 0 } : undefined),
+    });
+
+    const items = provideEnvCompletionItems("file:///a.php", { line: 0, character: 11 }, context);
+    expect(items).toEqual([{ label: "APP_NAME", kind: 21, insertText: "APP_NAME" }]);
+  });
+
+  it("lists every key for an empty partial (just after the opening quote)", () => {
+    const context = stubContext({
+      getDocumentText: (uri) => (uri === "file:///a.php" ? "env('" : uri === "file:///.env" ? ENV_TEXT : undefined),
+      resolveWorkspaceFile: (path) => (path === ".env" ? { uri: "file:///.env", line: 0, character: 0 } : undefined),
+    });
+
+    const items = provideEnvCompletionItems("file:///a.php", { line: 0, character: 5 }, context);
+    expect(items.map((i) => i.label)).toEqual(["APP_NAME", "APP_ENV", "APP_DEBUG"]);
+  });
+
+  it("returns nothing when the cursor isn't inside an env('...') call", () => {
+    const context = stubContext({
+      getDocumentText: (uri) => (uri === "file:///a.php" ? "config('AP" : undefined),
+    });
+
+    expect(provideEnvCompletionItems("file:///a.php", { line: 0, character: 10 }, context)).toEqual([]);
+  });
+
+  it("returns nothing when there's no .env/.env.example to read", () => {
+    const context = stubContext({
+      getDocumentText: (uri) => (uri === "file:///a.php" ? "env('AP" : undefined),
+    });
+
+    expect(provideEnvCompletionItems("file:///a.php", { line: 0, character: 7 }, context)).toEqual([]);
   });
 });

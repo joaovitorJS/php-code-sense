@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { parseDocument } from "./parser/parseDocument";
 import { SymbolIndex } from "./indexer/symbolIndex";
 import { CrossFileIndex } from "./indexer/crossFileIndex";
+import { indexWorkspace } from "./indexer/workspaceIndexer";
+import { loadComposerAutoload } from "./indexer/composerAutoload";
 import { createPluginContext } from "./pluginContext";
 
 const FIXTURE_ROOT = fileURLToPath(new URL("../../../fixtures/minimal-laravel-app", import.meta.url));
@@ -104,5 +106,77 @@ describe("createPluginContext", () => {
     const uri = pathToFileURL(`${FIXTURE_ROOT}/resources/views/welcome.blade.php`).href;
     expect(context.relativePathOf(uri)).toBe("resources/views/welcome.blade.php");
     expect(context.relativePathOf("file:///outside/workspace.php")).toBeUndefined();
+  });
+
+  it("findEnclosingMethodName finds the method containing a position, undefined outside any", () => {
+    const uri = "file:///a.php";
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument(uri, "<?php\nclass Post {\n  public function rules() {\n    return [];\n  }\n}\n"));
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    // line 3 (0-based): "    return [];" — inside rules()
+    expect(context.findEnclosingMethodName(uri, { line: 3, character: 4 })).toBe("rules");
+    // line 0: outside any method
+    expect(context.findEnclosingMethodName(uri, { line: 0, character: 0 })).toBeUndefined();
+  });
+
+  it("getMethodReturnCall describes a `return $this->method(X::class);` method body", () => {
+    const uri = "file:///a.php";
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\nnamespace App\\Models;\nclass Post {\n  public function comments() {\n    return $this->hasMany(Comment::class);\n  }\n}\n",
+      ),
+    );
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.getMethodReturnCall("App\\Models\\Post", "comments")).toEqual({
+      calleeMethodName: "hasMany",
+      firstArgumentClassName: "Comment",
+    });
+  });
+
+  it("getOwnMethodNames lists a class's own declared methods, not inherited ones", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///base.php", "<?php\nnamespace App;\nclass Base {\n  public function fromBase() {}\n}\n"));
+    index.indexDocument(
+      parseDocument("file:///post.php", "<?php\nnamespace App;\nclass Post extends Base {\n  public function comments() {}\n  public function author() {}\n}\n"),
+    );
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.getOwnMethodNames("App\\Post").sort()).toEqual(["author", "comments"]);
+    expect(context.getOwnMethodNames("App\\DoesNotExist")).toEqual([]);
+  });
+
+  it("getMethodReturnCall is undefined for a method that doesn't exist, or whose body isn't a `$this->` call", () => {
+    const uri = "file:///a.php";
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(uri, "<?php\nnamespace App\\Models;\nclass Post {\n  public function title() {\n    return 'x';\n  }\n}\n"),
+    );
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.getMethodReturnCall("App\\Models\\Post", "title")).toBeUndefined();
+    expect(context.getMethodReturnCall("App\\Models\\Post", "doesNotExist")).toBeUndefined();
+    expect(context.getMethodReturnCall("App\\Models\\DoesNotExist", "comments")).toBeUndefined();
+  });
+
+  it("Fase 10.1, against the real fixture: recognizes Post::comments() (hasMany) and Comment::post() (belongsTo)", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, loadComposerAutoload(FIXTURE_ROOT)));
+
+    expect(context.getOwnMethodNames("App\\Models\\Post")).toContain("comments");
+    expect(context.getMethodReturnCall("App\\Models\\Post", "comments")).toEqual({
+      calleeMethodName: "hasMany",
+      firstArgumentClassName: "Comment",
+    });
+
+    expect(context.getOwnMethodNames("App\\Models\\Comment")).toContain("post");
+    expect(context.getMethodReturnCall("App\\Models\\Comment", "post")).toEqual({
+      calleeMethodName: "belongsTo",
+      firstArgumentClassName: "Post",
+    });
   });
 });

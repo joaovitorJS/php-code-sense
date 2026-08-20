@@ -69,6 +69,16 @@ export interface IndexedSymbol {
   traitAliases?: TraitAlias[];
   /** Fase 3.9 — `TraitA::method insteadof TraitB;` adaptations — the *losing* trait+method pairs to exclude. */
   traitExclusions?: TraitExclusion[];
+  /**
+   * Fase 10 — for `kind: "function" | "method"`, only when the body is a
+   * single `return <expr>;` statement: the same syntactic description
+   * `AssignmentEntry.source` already uses for an assignment's RHS, reused
+   * here for a return statement's expression. Lets a plugin recognize a
+   * method shaped like `return $this->hasMany(Comment::class);` (an Eloquent
+   * relation) without the core knowing what that means — see
+   * `PluginContext.getMethodReturnCall`.
+   */
+  returnExpression?: AssignmentSource;
 }
 
 export interface ReferenceEntry {
@@ -150,7 +160,13 @@ export type AssignmentSource =
   | { kind: "functionCall"; functionName: string }
   | { kind: "staticMethodCall"; className: string; methodName: string }
   | { kind: "variable"; variableName: string }
-  | { kind: "methodCall"; on: AssignmentSource; methodName: string }
+  | {
+      kind: "methodCall";
+      on: AssignmentSource;
+      methodName: string;
+      /** Fase 10 — only when this call's first argument is a `X::class` constant: `X`'s bare name. Framework-agnostic (any `$x->foo(Bar::class)` shape, not just Eloquent relations) — a plugin decides what that combination means. */
+      firstArgumentClassName?: string;
+    }
   | { kind: "propertyAccess"; on: AssignmentSource; propertyName: string }
   | { kind: "literal"; type: PhpType }
   | { kind: "unknown" };
@@ -521,6 +537,22 @@ export function walk(program: Program): WalkResult {
     }
   }
 
+  // Fase 10: when a function/method's body is nothing but `return <expr>;`,
+  // describe that expression the same syntactic way an assignment's RHS
+  // already is — lets a plugin recognize a shape like `return $this->hasMany(Comment::class);`
+  // (an Eloquent relation) via `PluginContext.getMethodReturnCall`, without
+  // the core itself knowing what that shape means.
+  function soleReturnExpression(bodyNode: unknown): AssignmentSource | undefined {
+    if (!isNode(bodyNode) || bodyNode.kind !== "block" || !Array.isArray(bodyNode.children) || bodyNode.children.length !== 1) {
+      return undefined;
+    }
+    const [statement] = bodyNode.children;
+    if (!isNode(statement) || statement.kind !== "return" || statement.expr === null || statement.expr === undefined) {
+      return undefined;
+    }
+    return describeAssignmentSource(statement.expr);
+  }
+
   function visitFunctionLike(node: AnyNode, kind: "function" | "method", containerName: string | undefined): void {
     const info = nameOf(node.name, node);
     if (info && node.loc) {
@@ -537,6 +569,7 @@ export function walk(program: Program): WalkResult {
         docBlock,
         parameters: parametersOf(node, docBlock),
         returnType: nativeTypeOf(node.type, node.nullable) ?? (docBlock?.returnType ? parseType(docBlock.returnType) : undefined),
+        returnExpression: soleReturnExpression(node.body),
       });
     }
     // descend into parameters (default-value expressions may contain calls) and the body
@@ -607,6 +640,14 @@ export function walk(program: Program): WalkResult {
     if (node.kind === "staticreference") return "static";
     if (node.kind === "parentreference") return "parent";
     return undefined;
+  }
+
+  /** `Foo::class` — php-parser represents this as a `staticlookup` whose `.offset` is an `identifier` literally named `"class"`, not a real property/constant access. `undefined` for anything else (a real static call/property, a non-`::class` expression). */
+  function classConstantNameOf(node: unknown): string | undefined {
+    if (!isNode(node) || node.kind !== "staticlookup") return undefined;
+    const offset = node.offset;
+    if (!isNode(offset) || offset.kind !== "identifier" || offset.name !== "class") return undefined;
+    return isNode(node.what) ? nodeName(node.what) : undefined;
   }
 
   // `['title' => $t, 'body' => $b]` → ["title", "body"]; `compact('title', 'body')` →
@@ -771,7 +812,15 @@ export function walk(program: Program): WalkResult {
         }
         if (isNode(callee) && callee.kind === "propertylookup") {
           const methodName = isNode(callee.offset) ? nodeName(callee.offset) : undefined;
-          if (methodName) return { kind: "methodCall", on: describeAssignmentSource(callee.what), methodName };
+          if (methodName) {
+            const firstArgument = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
+            return {
+              kind: "methodCall",
+              on: describeAssignmentSource(callee.what),
+              methodName,
+              firstArgumentClassName: classConstantNameOf(firstArgument),
+            };
+          }
         }
         return { kind: "unknown" };
       }

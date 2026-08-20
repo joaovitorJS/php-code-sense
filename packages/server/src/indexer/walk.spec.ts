@@ -745,4 +745,61 @@ describe("walk", () => {
       expect(inner!.range.end.character).toBeLessThan(outer!.range.end.character);
     });
   });
+
+  describe("Fase 10: returnExpression and methodCall's firstArgumentClassName", () => {
+    it("captures a method whose body is a single `return $this->method(X::class);` as its returnExpression", () => {
+      const { ast } = parseDocument(
+        "file:///test.php",
+        "<?php\nclass Post {\n  public function comments() {\n    return $this->hasMany(Comment::class);\n  }\n}\n",
+      );
+      const { symbols } = walk(ast);
+
+      const method = symbols.find((s) => s.name === "comments");
+      expect(method?.returnExpression).toEqual({
+        kind: "methodCall",
+        on: { kind: "variable", variableName: "this" },
+        methodName: "hasMany",
+        firstArgumentClassName: "Comment",
+      });
+    });
+
+    it("firstArgumentClassName is undefined when the first argument isn't a `X::class` constant", () => {
+      const { ast } = parseDocument(
+        "file:///test.php",
+        "<?php\nclass Post {\n  public function comments() {\n    return $this->hasMany('comments');\n  }\n}\n",
+      );
+      const { symbols } = walk(ast);
+
+      const method = symbols.find((s) => s.name === "comments");
+      expect(method?.returnExpression).toMatchObject({ kind: "methodCall", methodName: "hasMany", firstArgumentClassName: undefined });
+    });
+
+    it("returnExpression is undefined for a method with more than one statement", () => {
+      const { ast } = parseDocument(
+        "file:///test.php",
+        "<?php\nclass Post {\n  public function comments() {\n    $x = 1;\n    return $this->hasMany(Comment::class);\n  }\n}\n",
+      );
+      const { symbols } = walk(ast);
+
+      expect(symbols.find((s) => s.name === "comments")?.returnExpression).toBeUndefined();
+    });
+
+    it("returnExpression is undefined for a method with no return statement, or a bare `return;`", () => {
+      const { ast } = parseDocument(
+        "file:///test.php",
+        "<?php\nclass Post {\n  public function a() {\n    $x = 1;\n  }\n  public function b() {\n    return;\n  }\n}\n",
+      );
+      const { symbols } = walk(ast);
+
+      expect(symbols.find((s) => s.name === "a")?.returnExpression).toBeUndefined();
+      expect(symbols.find((s) => s.name === "b")?.returnExpression).toBeUndefined();
+    });
+
+    it("also captures returnExpression for a plain function, not just a method", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nfunction make() {\n  return new Post();\n}\n");
+      const { symbols } = walk(ast);
+
+      expect(symbols.find((s) => s.name === "make")?.returnExpression).toEqual({ kind: "new", className: "Post" });
+    });
+  });
 });

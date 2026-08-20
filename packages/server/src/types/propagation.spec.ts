@@ -1,3 +1,4 @@
+import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "../parser/parseDocument";
@@ -160,5 +161,59 @@ describe("receiverClassFqn", () => {
     const crossFileIndex = new CrossFileIndex("/workspace", index, {});
 
     expect(receiverClassFqn(index, crossFileIndex, fileIndex, "undeclared", END, undefined)).toBeUndefined();
+  });
+});
+
+describe("Fase 10: falls back to a plugin's provideVirtualMembers when the core resolves nothing", () => {
+  const fakeContext = {} as PluginContext; // the fake plugins below never actually read it
+
+  it("resolves a property access through a virtual member with a real class type", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass User {}\nclass Post {}\n$post = new Post();\n$author = $post->author;\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const plugins: FrameworkPlugin[] = [
+      { name: "fake", provideVirtualMembers: (fqn) => (fqn === "Post" ? [{ name: "author", kind: "property", type: "User" }] : []) },
+    ];
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "author", END, undefined, 0, plugins, fakeContext);
+    expect(type).toEqual({ kind: "class", name: "User" });
+  });
+
+  it('resolves a virtual method typed "static" back to the receiver\'s own class', () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nclass Post {}\n$post = new Post();\n$found = $post->firstOrFail();\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const plugins: FrameworkPlugin[] = [
+      { name: "fake", provideVirtualMembers: (fqn) => (fqn === "Post" ? [{ name: "firstOrFail", kind: "method", type: "static" }] : []) },
+    ];
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "found", END, undefined, 0, plugins, fakeContext);
+    expect(type).toEqual({ kind: "class", name: "Post" });
+  });
+
+  it("without plugins/pluginContext passed, the same code resolves to nothing (opt-in, not automatic)", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass User {}\nclass Post {}\n$post = new Post();\n$author = $post->author;\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "author", END)).toBeUndefined();
+  });
+
+  it("a real declared property/method still wins over a plugin's virtual member of the same name", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass Comment {}\nclass Post {\n  public Comment $author;\n}\n$post = new Post();\n$author = $post->author;\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const plugins: FrameworkPlugin[] = [
+      { name: "fake", provideVirtualMembers: () => [{ name: "author", kind: "property" as const, type: "SomeOtherClass" }] },
+    ];
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "author", END, undefined, 0, plugins, fakeContext);
+    expect(type).toEqual({ kind: "class", name: "Comment" });
   });
 });

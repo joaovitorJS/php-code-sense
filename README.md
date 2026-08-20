@@ -562,34 +562,68 @@ estado commitado.
 
 ### Fase 10 — Laravel avançado
 
-- [ ] Relações Eloquent (`hasMany`/`belongsTo`/`hasOne`/`belongsToMany`/
+- [x] Relações Eloquent (`hasMany`/`belongsTo`/`hasOne`/`belongsToMany`/
       `morphMany` etc.) alimentando o type engine — autocomplete/hover em
       `$model->relacao`
-- [ ] Encadeamento de query builder (`Model::where(...)->first()`,
+- [x] Encadeamento de query builder (`Model::where(...)->first()`,
       `->get()`, etc.) resolvendo pro tipo do Model/Collection correspondente
-- [ ] `config('chave.sub')` navegando até a chave aninhada dentro do arquivo,
+- [x] `config('chave.sub')` navegando até a chave aninhada dentro do arquivo,
       não só até o `config/*.php` inteiro (limitação conhecida desde a Fase 5)
-- [ ] `env('CHAVE')` — autocomplete e go-to-definition pro `.env`
-- [ ] Regras de validação (`FormRequest::rules()`) — autocomplete/hover das
+- [x] `env('CHAVE')` — autocomplete e go-to-definition pro `.env`
+- [x] Regras de validação (`FormRequest::rules()`) — autocomplete/hover das
       regras nativas do Laravel (`required`, `email`, `exists:tabela,coluna`,
       etc.)
-- [ ] Blade: autocomplete de diretivas (`@` + lista) e link de componentes de
+- [x] Blade: autocomplete de diretivas (`@` + lista) e link de componentes de
       classe (`<x-alert>` → `App\View\Components\Alert`)
 
 **Marco:** autocomplete e navegação cobrindo o padrão mais comum de código
-Eloquent do dia a dia (`$post->comments->first()->body`), não só a
-declaração do Model.
+Eloquent do dia a dia (`$post->comments`, `$comment->post->title`,
+`Post::where(...)->first()->title`), não só a declaração do Model.
 
-**Nota de arquitetura / escopo:** tudo em `packages/laravel-plugin`
-consumindo o `PluginContext` existente — relações Eloquent reconhecendo o
-corpo de um método que só faz `return $this->hasMany(X::class)`/`belongsTo`/
-etc. e expondo isso como `VirtualMember` com tipo `Collection<X>`/`X` pro
-type engine resolver o encadeamento; `config()`/`env()` reaproveitam o mesmo
-mecanismo de `ReferenceKind: "string-argument"` que já resolve `route()`/
-`view()`/`__()` (Fase 5) — só a resolução final (onde a chave aninhada/
-variável de ambiente mora) é nova. Fora de escopo por enquanto (pedido
-explícito): Livewire (componentes, `wire:*`, `<livewire:x>`) — fica pra uma
-fase futura separada.
+**Nota de arquitetura — a lacuna real que essa fase fechou:** `VirtualMember`
+(`packages/shared`) já existia desde a Fase 4, mas `type` era só uma string
+de *exibição* — o motor de inferência de tipos (`types/propagation.ts`/
+`inference.ts`) nunca lia `VirtualMember` nenhum, então mesmo um plugin
+"expondo o tipo certo" não fazia `$post->comments` encadear de verdade.
+Fechado com uma extensão aditiva do mesmo padrão de hooks: `findMethodReturnType`/
+`findPropertyType` (`inference.ts`) agora, quando não acham um método/
+propriedade real nem docblock `@method`/`@property`, perguntam a cada plugin
+registrado por um `VirtualMember` com aquele nome e fazem `parseType` do seu
+`type` (substituindo `self`/`static` pelo FQN concreto, mesma resolução que
+um retorno declarado/docblock já tinha) — o core continua sem saber o que é
+Eloquent, só sabe "perguntar a um plugin por mais um tipo quando não acho
+nada". Isso exigiu repassar `plugins`/`pluginContext` por toda a cadeia de
+chamada (`diagnostics.ts`/`rename.ts`/`signatureHelp.ts`/`completion.ts`),
+sempre como parâmetro opcional (nenhum call-site existente precisou mudar
+além de passar os dois novos argumentos).
+
+Reconhecer uma relação Eloquent (`return $this->hasMany(Comment::class);`)
+também exigiu uma captura nova, e framework-agnóstica, no indexador:
+`AssignmentSource`'s caso `methodCall` ganhou `firstArgumentClassName`
+(só quando o primeiro argumento é um `X::class`), e `IndexedSymbol` ganhou
+`returnExpression` (a mesma descrição sintática de `AssignmentEntry.source`,
+reaproveitada pra um método cujo corpo é só `return <expr>;`) — exposto ao
+plugin via dois métodos novos do `PluginContext`: `getMethodReturnCall` e
+`getOwnMethodNames`. Nenhum dos dois sabe o que é "hasMany" — só descrevem a
+forma sintática do método; `eloquent.ts` decide o que ela significa.
+
+Escopo aceito: uma relação singular (`belongsTo`/`hasOne`/...) resolve pro
+FQN real do model relacionado, encadeando normalmente; uma relação plural
+(`hasMany`/...) aparece como `"Collection"` só pra exibição — encadear **pra
+dentro** da coleção (`->first()->title`) não é modelado (o projeto não stuba
+`Illuminate\Database\Eloquent\Collection`/`Builder`), gap documentado, não
+resolvido aqui. Query-builder comum (`where`/`find`/`first`/`get`/...) é
+tratado como se sempre devolvesse o próprio Model, pulando o tipo
+intermediário `Builder` — funciona pro caso comum de encadeamento sem
+fingir modelar o framework inteiro.
+
+Hover também ganhou seu primeiro hook de plugin (`provideHover`, 6º hook de
+`FrameworkPlugin` — mesmo padrão dos outros 5), usado pelas regras de
+validação; `config()`/`env()` navegam até a linha certa via uma busca de
+texto simples (mesmo espírito do scanner de Blade — não um parser novo),
+suportando só um nível de chave aninhada. Fora de escopo por enquanto
+(pedido explícito): Livewire (componentes, `wire:*`, `<livewire:x>`) — fica
+pra uma fase futura separada.
 
 ---
 

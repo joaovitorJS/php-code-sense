@@ -2,7 +2,7 @@ import type { PluginContext, SymbolLocation } from "@php-code-sense/shared";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { Location } from "vscode-languageserver/node";
+import type { Location, Position } from "vscode-languageserver/node";
 import { classNameOf, findSymbolByFqn, type CrossFileIndex } from "./indexer/crossFileIndex";
 import { resolveBareNameFqn } from "./indexer/nameResolution";
 import type { SymbolIndex } from "./indexer/symbolIndex";
@@ -91,6 +91,38 @@ export function createPluginContext(
       const rel = relative(crossFileIndex.getRootPath(), filePath);
       if (rel.startsWith("..")) return undefined;
       return rel.split(sep).join("/");
+    },
+
+    findEnclosingMethodName(uri: string, position: Position): string | undefined {
+      return symbolIndex.findEnclosingFunctionSymbol(uri, position)?.name;
+    },
+
+    getOwnMethodNames(fqn: string): string[] {
+      const declarationUri = crossFileIndex.findDeclarationUri(fqn);
+      const fileIndex = declarationUri ? symbolIndex.getFileIndex(declarationUri) : undefined;
+      if (!fileIndex) return [];
+
+      const containerShortName = classNameOf(fqn.replace(/^\\/, ""));
+      return fileIndex.symbols
+        .filter((symbol) => symbol.kind === "method" && symbol.containerName === containerShortName)
+        .map((symbol) => symbol.name);
+    },
+
+    getMethodReturnCall(fqn: string, methodName: string): { calleeMethodName: string; firstArgumentClassName?: string } | undefined {
+      const declarationUri = crossFileIndex.findDeclarationUri(fqn);
+      const fileIndex = declarationUri ? symbolIndex.getFileIndex(declarationUri) : undefined;
+      if (!fileIndex) return undefined;
+
+      const containerShortName = classNameOf(fqn.replace(/^\\/, ""));
+      const method = fileIndex.symbols.find(
+        (symbol) => symbol.kind === "method" && symbol.containerName === containerShortName && symbol.name === methodName,
+      );
+
+      const returnExpression = method?.returnExpression;
+      if (!returnExpression || returnExpression.kind !== "methodCall") return undefined;
+      if (returnExpression.on.kind !== "variable" || returnExpression.on.variableName !== "this") return undefined;
+
+      return { calleeMethodName: returnExpression.methodName, firstArgumentClassName: returnExpression.firstArgumentClassName };
     },
   };
 }

@@ -1,3 +1,4 @@
+import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { Position, SignatureHelp, SignatureHelpParams } from "vscode-languageserver/node";
 import { findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
@@ -38,6 +39,8 @@ function resolveTargetSymbol(
   crossFileIndex: CrossFileIndex,
   fileIndex: FileIndex,
   site: CallSiteEntry,
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
 ): IndexedSymbol | undefined {
   if (site.kind === "call") {
     const fqn = resolveReferenceFqn(fileIndex, site.calleeName, site.containerClassName);
@@ -67,6 +70,8 @@ function resolveTargetSymbol(
       site.receiverVariableName,
       site.range.start,
       site.containerClassName,
+      plugins,
+      pluginContext,
     );
     if (!receiverFqn) return undefined;
     return getAllMembers(symbolIndex, crossFileIndex, receiverFqn).find(
@@ -78,12 +83,22 @@ function resolveTargetSymbol(
 }
 
 /**
- * Fase 9.3: parameter hints while typing a call. Core-only for now (no
- * plugin hook) — a Laravel Facade's real target isn't resolved here the way
- * `definition.ts` does, so hovering over `Route::get(...)`'s parameters
- * won't show anything until a plugin hook is added for this too.
+ * Fase 9.3: parameter hints while typing a call. `resolveTargetSymbol` only
+ * ever resolves a *real declared* `IndexedSymbol` (needed for its own
+ * `parameters`/`signature`) — a plugin's purely-virtual method (Fase 10's
+ * Eloquent relations/query-builder table, which carries no parameter info)
+ * won't get signature help this way, only real methods. `plugins`/
+ * `pluginContext` are still threaded through to `receiverClassFqn` so a
+ * receiver whose *type* only resolves via a plugin (e.g. `$post->author`, a
+ * `belongsTo` relation) still lets signature help reach a real method one
+ * hop further in (`$post->author->save(...)`).
  */
-export function createSignatureHelpHandler(symbolIndex: SymbolIndex, crossFileIndex?: CrossFileIndex) {
+export function createSignatureHelpHandler(
+  symbolIndex: SymbolIndex,
+  crossFileIndex?: CrossFileIndex,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+) {
   return (params: SignatureHelpParams): SignatureHelp | undefined => {
     if (!crossFileIndex) return undefined;
 
@@ -93,7 +108,7 @@ export function createSignatureHelpHandler(symbolIndex: SymbolIndex, crossFileIn
     const site = findCallSiteAtPosition(fileIndex, params.position);
     if (!site) return undefined;
 
-    const symbol = resolveTargetSymbol(symbolIndex, crossFileIndex, fileIndex, site);
+    const symbol = resolveTargetSymbol(symbolIndex, crossFileIndex, fileIndex, site, plugins, pluginContext);
     if (!symbol?.signature) return undefined;
 
     return {

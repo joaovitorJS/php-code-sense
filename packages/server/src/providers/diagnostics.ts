@@ -172,6 +172,8 @@ export function referenceDiagnostics(
         reference.receiverVariableName,
         reference.range.start,
         reference.containerClassName,
+        plugins,
+        pluginContext,
       );
       if (!receiverFqn) continue;
 

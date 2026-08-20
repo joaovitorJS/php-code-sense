@@ -53,6 +53,25 @@ export interface PluginContext {
   getDocumentText(uri: string): string | undefined;
   /** `uri`'s path relative to the workspace root, POSIX-style (forward slashes) — `undefined` if it's outside the root or no root is known. */
   relativePathOf(uri: string): string | undefined;
+  /** Fase 10: `fqn`'s own declared method names — not inherited ones. Lets a plugin scan a class's own methods (e.g. to recognize which ones are Eloquent relations) without reaching into the server's internal Symbol Table. */
+  getOwnMethodNames(fqn: string): string[];
+  /**
+   * Fase 10: the short name of the function/method enclosing `position`, if
+   * any (e.g. `"rules"` for a cursor inside a `FormRequest::rules()` body) —
+   * lets a plugin condition a completion/hover on "which method is this
+   * string literal inside", without the core knowing why that matters.
+   */
+  findEnclosingMethodName(uri: string, position: Position): string | undefined;
+  /**
+   * Fase 10: when `fqn`'s method `methodName` has a body that's just a single
+   * `return $this-><call>(...);`, the bare name of that inner call and — only
+   * when its first argument is a `X::class` constant — that class's bare
+   * name. `undefined` for any other method shape (multiple statements, not a
+   * `$this->` call, first argument not `::class`, method not found). This is
+   * a purely syntactic fact about the method body — recognizing that
+   * `<call>` means "this is a hasMany relation" is entirely up to the plugin.
+   */
+  getMethodReturnCall(fqn: string, methodName: string): { calleeMethodName: string; firstArgumentClassName?: string } | undefined;
 }
 
 /** A string-literal call argument at the cursor (e.g. `route('posts.show')`) — `value` is the string itself, `functionName` the call's short name. */
@@ -60,6 +79,11 @@ export interface MagicStringReference {
   functionName: string;
   argumentIndex: number;
   value: string;
+}
+
+/** Markdown hover content a plugin contributes — `hover.ts` wraps this into a real LSP `Hover` at the range the core already found. */
+export interface PluginHoverContent {
+  contents: string;
 }
 
 /**
@@ -76,4 +100,6 @@ export interface FrameworkPlugin {
   provideVirtualMembers?(fqn: string, context: PluginContext): VirtualMember[];
   /** Resolve a string-literal call argument (e.g. `route('posts.show')`, `view('admin.dashboard')`) to wherever it points — `undefined` if this plugin doesn't recognize `reference.functionName`. */
   resolveMagicString?(reference: MagicStringReference, from: SymbolLocation, context: PluginContext): Location | undefined;
+  /** Fase 10: hover content this plugin can offer at `position` (e.g. a validation rule's description) — tried before the core's own hover fallback. */
+  provideHover?(uri: string, position: Position, context: PluginContext): PluginHoverContent | undefined;
 }

@@ -1,12 +1,27 @@
-import type { FrameworkPlugin, Location, PluginContext, SymbolLocation } from "@php-code-sense/shared";
+import type { CompletionItem, FrameworkPlugin, Location, PluginContext, PluginHoverContent, Position, SymbolLocation } from "@php-code-sense/shared";
 import { resolveFacadeTargetClass } from "./facades";
 import { provideEloquentVirtualMembers } from "./eloquent";
-import { resolveLaravelMagicString } from "./magicHelpers";
+import { provideEnvCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
 import { provideBladeCompletionItems, provideBladeDefinition } from "./blade";
+import { provideValidationRuleCompletionItems, provideValidationRuleHover } from "./validationRules";
 
 function resolveFacadeSymbol(reference: string, _from: SymbolLocation, context: PluginContext): Location | undefined {
   const targetFqn = resolveFacadeTargetClass(reference);
   return targetFqn ? context.findClassLocation(targetFqn) : undefined;
+}
+
+/** Fase 10.4/10.5 combine in `env('...')` and validation-rule autocomplete alongside Blade's own variable completion — each contributor scopes itself, so concatenating is safe even outside any one's own context. */
+function provideCompletionItems(uri: string, position: Position, context: PluginContext): CompletionItem[] {
+  return [
+    ...provideBladeCompletionItems(uri, position, context),
+    ...provideEnvCompletionItems(uri, position, context),
+    ...provideValidationRuleCompletionItems(uri, position, context),
+  ];
+}
+
+/** Fase 10.5: the only current hover contributor — a validation rule's description inside a `rules()` method. */
+function provideHover(uri: string, position: Position, context: PluginContext): PluginHoverContent | undefined {
+  return provideValidationRuleHover(uri, position, context);
 }
 
 /**
@@ -30,5 +45,6 @@ export const laravelPlugin: FrameworkPlugin = {
   provideVirtualMembers: provideEloquentVirtualMembers,
   resolveMagicString: resolveLaravelMagicString,
   provideDefinition: provideBladeDefinition,
-  provideCompletionItems: provideBladeCompletionItems,
+  provideCompletionItems,
+  provideHover,
 };

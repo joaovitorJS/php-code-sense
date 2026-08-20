@@ -7,4 +7,6 @@
         {{ $body }}
     @endcomponent
     @include('partials.footer')
+    <x-alert type="error">Something went wrong.</x-alert>
+    <x-card>Anonymous component, no backing class.</x-card>
 @endsection

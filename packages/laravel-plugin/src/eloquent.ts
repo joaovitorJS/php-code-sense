@@ -25,9 +25,111 @@ const ATTRIBUTES_PROPERTY = "fillable";
  * untyped; still far more useful for `$post->title`-style completion than
  * nothing at all.
  */
-export function provideEloquentVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
+function provideAttributeVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
   if (!isEloquentModel(fqn, context)) return [];
 
   const columns = context.getPropertyStringArrayValues(fqn, ATTRIBUTES_PROPERTY);
   return columns?.map((name) => ({ name, kind: "property" as const })) ?? [];
+}
+
+/** Whether a relation method's accessor (`$post->comments`) is a single related model or a collection of them — decides the virtual member's display/resolved type below. */
+const RELATION_METHODS: Record<string, "one" | "many"> = {
+  hasOne: "one",
+  belongsTo: "one",
+  morphOne: "one",
+  morphTo: "one",
+  hasMany: "many",
+  belongsToMany: "many",
+  morphMany: "many",
+  morphToMany: "many",
+  morphedByMany: "many",
+};
+
+/**
+ * Fase 10.1: a method shaped like `public function comments() { return $this->hasMany(Comment::class); }`
+ * is Eloquent's relation convention — recognized purely from the generic
+ * `getMethodReturnCall` shape `PluginContext` exposes (no core knowledge of
+ * "hasMany" involved). Accessed in real code as a property (`$post->comments`,
+ * via Eloquent's `__get`), so it's exposed as `kind: "property"`, not
+ * `"method"`, same as `$fillable` columns above.
+ *
+ * Scope: a singular relation (`belongsTo`/`hasOne`/...) resolves to the real
+ * related model class, so `$post->author->name` chains normally through the
+ * core's own property resolution — no new type modeling needed. A plural
+ * relation (`hasMany`/...) surfaces as `"Collection"` for display only;
+ * chaining *into* the collection (`->first()->title`) isn't modeled (this
+ * project doesn't stub `Illuminate\Database\Eloquent\Collection`) — a
+ * documented gap, not attempted here.
+ */
+function provideRelationVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
+  if (!isEloquentModel(fqn, context)) return [];
+
+  const members: VirtualMember[] = [];
+
+  for (const methodName of context.getOwnMethodNames(fqn)) {
+    const call = context.getMethodReturnCall(fqn, methodName);
+    if (!call) continue;
+
+    const arity = RELATION_METHODS[call.calleeMethodName];
+    if (!arity) continue;
+
+    if (arity === "one" && call.firstArgumentClassName) {
+      members.push({ name: methodName, kind: "property", type: call.firstArgumentClassName });
+    } else if (arity === "many") {
+      members.push({ name: methodName, kind: "property", type: "Collection" });
+    }
+  }
+
+  return members;
+}
+
+/**
+ * Fase 10.2: the query-builder methods every Eloquent Model has, whether or
+ * not the project ran `ide-helper:generate` (Fase 4 already resolves these
+ * for free when it did, via the generated `@method` docblock tags — this is
+ * only the fallback for projects without one). `type: "static"` resolves back
+ * to the model's own class (same substitution `self`/`static` already gets
+ * from a real declared/docblock return type) — good enough for
+ * `Post::where(...)->first()->title` to chain, without modeling a distinct
+ * Builder type. Listed as `isStatic: true`: the common entry point is
+ * `Post::method()`, even though Eloquent's `Model::__call` technically also
+ * forwards these from a hydrated instance.
+ */
+const QUERY_BUILDER_METHOD_NAMES = [
+  "where",
+  "orWhere",
+  "whereIn",
+  "whereNotIn",
+  "whereNull",
+  "whereNotNull",
+  "find",
+  "findOrFail",
+  "first",
+  "firstOrFail",
+  "firstOrCreate",
+  "firstOrNew",
+  "get",
+  "all",
+  "create",
+  "update",
+  "updateOrCreate",
+  "paginate",
+  "with",
+  "orderBy",
+  "latest",
+  "oldest",
+];
+
+function provideQueryBuilderVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
+  if (!isEloquentModel(fqn, context)) return [];
+
+  return QUERY_BUILDER_METHOD_NAMES.map((name) => ({ name, kind: "method" as const, isStatic: true, type: "static" }));
+}
+
+export function provideEloquentVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
+  return [
+    ...provideAttributeVirtualMembers(fqn, context),
+    ...provideRelationVirtualMembers(fqn, context),
+    ...provideQueryBuilderVirtualMembers(fqn, context),
+  ];
 }

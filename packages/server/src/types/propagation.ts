@@ -1,3 +1,4 @@
+import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { Position } from "vscode-languageserver/node";
 import type { AssignmentSource } from "../indexer/walk";
 import { resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
@@ -23,6 +24,8 @@ function resolveAssignmentSource(
   containerClassName: string | undefined,
   position: Position,
   depth: number,
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
 ): PhpType | undefined {
   if (depth > MAX_DEPTH) return undefined;
 
@@ -32,20 +35,59 @@ function resolveAssignmentSource(
     case "functionCall":
       return inferFunctionCallType(symbolIndex, fileIndex, source.functionName, containerClassName);
     case "staticMethodCall":
-      return inferStaticMethodCallType(symbolIndex, crossFileIndex, fileIndex, source.className, source.methodName, containerClassName);
+      return inferStaticMethodCallType(
+        symbolIndex,
+        crossFileIndex,
+        fileIndex,
+        source.className,
+        source.methodName,
+        containerClassName,
+        plugins,
+        pluginContext,
+      );
     case "literal":
       return source.type;
     case "variable":
-      return inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, source.variableName, position, containerClassName, depth + 1);
+      return inferVariableTypeAtPosition(
+        symbolIndex,
+        crossFileIndex,
+        fileIndex,
+        source.variableName,
+        position,
+        containerClassName,
+        depth + 1,
+        plugins,
+        pluginContext,
+      );
     case "methodCall": {
-      const onType = resolveAssignmentSource(symbolIndex, crossFileIndex, fileIndex, source.on, containerClassName, position, depth + 1);
+      const onType = resolveAssignmentSource(
+        symbolIndex,
+        crossFileIndex,
+        fileIndex,
+        source.on,
+        containerClassName,
+        position,
+        depth + 1,
+        plugins,
+        pluginContext,
+      );
       const fqn = classFqnOf(onType);
-      return fqn ? findMethodReturnType(symbolIndex, crossFileIndex, fqn, source.methodName) : undefined;
+      return fqn ? findMethodReturnType(symbolIndex, crossFileIndex, fqn, source.methodName, plugins, pluginContext) : undefined;
     }
     case "propertyAccess": {
-      const onType = resolveAssignmentSource(symbolIndex, crossFileIndex, fileIndex, source.on, containerClassName, position, depth + 1);
+      const onType = resolveAssignmentSource(
+        symbolIndex,
+        crossFileIndex,
+        fileIndex,
+        source.on,
+        containerClassName,
+        position,
+        depth + 1,
+        plugins,
+        pluginContext,
+      );
       const fqn = classFqnOf(onType);
-      return fqn ? findPropertyType(symbolIndex, crossFileIndex, fqn, source.propertyName) : undefined;
+      return fqn ? findPropertyType(symbolIndex, crossFileIndex, fqn, source.propertyName, plugins, pluginContext) : undefined;
     }
     case "unknown":
       return undefined;
@@ -68,6 +110,8 @@ export function inferVariableTypeAtPosition(
   position: Position,
   containerClassName?: string,
   depth = 0,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
 ): PhpType | undefined {
   if (depth > MAX_DEPTH) return undefined;
 
@@ -86,6 +130,8 @@ export function inferVariableTypeAtPosition(
     latest.containerClassName ?? containerClassName,
     latest.range.start,
     depth,
+    plugins,
+    pluginContext,
   );
 }
 
@@ -103,10 +149,12 @@ export function receiverClassFqn(
   variableName: string,
   position: Position,
   containerClassName: string | undefined,
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
 ): string | undefined {
   if (variableName === "this") {
     return containerClassName ? resolveReferenceFqn(fileIndex, "self", containerClassName) : undefined;
   }
-  const type = inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, variableName, position, containerClassName);
+  const type = inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, variableName, position, containerClassName, 0, plugins, pluginContext);
   return type?.kind === "class" ? type.name : undefined;
 }

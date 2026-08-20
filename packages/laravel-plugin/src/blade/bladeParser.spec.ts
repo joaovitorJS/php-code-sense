@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bladeVariablePartial, parseBladeDirectives } from "./bladeParser";
+import { bladeDirectivePartial, bladeVariablePartial, componentClassNameFromTag, parseBladeComponentTags, parseBladeDirectives } from "./bladeParser";
 
 describe("parseBladeDirectives", () => {
   it("captures @extends, @include, and @component with their string-literal argument", () => {
@@ -60,5 +60,61 @@ describe("bladeVariablePartial", () => {
   it("returns undefined outside any mustache expression", () => {
     expect(bladeVariablePartial("@include('partials.footer")).toBeUndefined();
     expect(bladeVariablePartial("plain text $")).toBeUndefined();
+  });
+});
+
+describe("Fase 10.6: bladeDirectivePartial", () => {
+  it("returns the partial directive name right after an @", () => {
+    expect(bladeDirectivePartial("    @fore")).toBe("fore");
+    expect(bladeDirectivePartial("@")).toBe("");
+  });
+
+  it("returns undefined when the cursor isn't right after an @", () => {
+    expect(bladeDirectivePartial("plain text")).toBeUndefined();
+    expect(bladeDirectivePartial("@include('partials.footer')")).toBeUndefined();
+  });
+});
+
+describe("Fase 10.6: parseBladeComponentTags", () => {
+  it("captures a plain <x-name> component tag's own name span", () => {
+    const tags = parseBladeComponentTags("<x-alert type=\"error\">Oops</x-alert>");
+    expect(tags).toHaveLength(1);
+    expect(tags[0]).toMatchObject({ tagName: "alert", line: 0, startCharacter: 3, endCharacter: 8 });
+  });
+
+  it("captures a dotted/nested component tag name", () => {
+    const tags = parseBladeComponentTags("<x-forms.input name=\"email\" />");
+    expect(tags[0]?.tagName).toBe("forms.input");
+  });
+
+  it("captures multiple component tags across several lines", () => {
+    const text = "<x-alert />\n<x-forms.input />\n";
+    const tags = parseBladeComponentTags(text);
+    expect(tags.map((t) => [t.tagName, t.line])).toEqual([
+      ["alert", 0],
+      ["forms.input", 1],
+    ]);
+  });
+
+  it("ignores ordinary HTML tags and closing tags", () => {
+    expect(parseBladeComponentTags("<div></div><h1>x-not-a-tag</h1>")).toEqual([]);
+  });
+});
+
+describe("Fase 10.6: componentClassNameFromTag", () => {
+  it("converts a plain tag name to StudlyCase", () => {
+    expect(componentClassNameFromTag("alert")).toBe("Alert");
+  });
+
+  it("converts dashes within a segment to StudlyCase, concatenated", () => {
+    expect(componentClassNameFromTag("alert-box")).toBe("AlertBox");
+  });
+
+  it("converts dots into nested namespace segments", () => {
+    expect(componentClassNameFromTag("forms.input")).toBe("Forms\\Input");
+  });
+
+  it("combines dotted segments and per-segment dashes", () => {
+    expect(componentClassNameFromTag("form-group.text-input")).toBe("FormGroup\\TextInput");
   });
 });

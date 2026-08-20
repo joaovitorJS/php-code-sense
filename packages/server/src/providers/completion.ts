@@ -242,7 +242,7 @@ function suggestInstanceMembers(
   if (!fileIndex) return [];
 
   const containerClassName = index.findEnclosingClassName(uri, position);
-  const receiverType = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, variableName, position, containerClassName);
+  const receiverType = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, variableName, position, containerClassName, 0, plugins, pluginContext);
   if (receiverType?.kind !== "class") return [];
 
   const currentClassFqn = containerClassName ? resolveReferenceFqn(fileIndex, containerClassName) : undefined;

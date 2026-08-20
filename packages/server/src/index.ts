@@ -269,16 +269,21 @@ export function startServer(): void {
       pluginContext,
     )(params);
   });
-  connection.onHover(createHoverHandler(symbolIndex));
+  connection.onHover((params) => {
+    const { plugins, pluginContext } = activePlugins();
+    return createHoverHandler(symbolIndex, plugins, pluginContext)(params);
+  });
   connection.onReferences((params) =>
     createReferencesHandler(symbolIndex)(params),
   );
-  connection.onPrepareRename((params) =>
-    createPrepareRenameHandler(symbolIndex, crossFileIndex)(params),
-  );
-  connection.onRenameRequest((params) =>
-    createRenameHandler(symbolIndex, crossFileIndex)(params),
-  );
+  connection.onPrepareRename((params) => {
+    const { plugins, pluginContext } = activePlugins();
+    return createPrepareRenameHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+  });
+  connection.onRenameRequest((params) => {
+    const { plugins, pluginContext } = activePlugins();
+    return createRenameHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+  });
   connection.onCodeAction((params) =>
     createCodeActionHandler(symbolIndex)(params),
   );
@@ -298,9 +303,10 @@ export function startServer(): void {
   connection.onDocumentSymbol((params) =>
     createDocumentSymbolHandler(symbolIndex)(params),
   );
-  connection.onSignatureHelp((params) =>
-    createSignatureHelpHandler(symbolIndex, crossFileIndex)(params),
-  );
+  connection.onSignatureHelp((params) => {
+    const { plugins, pluginContext } = activePlugins();
+    return createSignatureHelpHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+  });
 
   documents.listen(connection);
   connection.listen();

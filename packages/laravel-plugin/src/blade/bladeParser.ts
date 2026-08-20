@@ -61,3 +61,58 @@ export function bladeVariablePartial(linePrefix: string): string | undefined {
   const match = /\$(\w*)$/.exec(sinceOpen);
   return match ? match[1] : undefined;
 }
+
+/**
+ * Fase 10.6: the directive name partial being typed at `linePrefix`'s end
+ * (e.g. `"    @fore"` → `"fore"`, `"    @"` → `""`) — `undefined` when the
+ * cursor isn't right after an `@`.
+ */
+export function bladeDirectivePartial(linePrefix: string): string | undefined {
+  const match = /@(\w*)$/.exec(linePrefix);
+  return match ? match[1] : undefined;
+}
+
+export interface BladeComponentTagReference {
+  /** The dotted/dashed tag name as written, e.g. `"alert"` or `"forms.input"` for `<x-forms.input>`. */
+  tagName: string;
+  line: number;
+  startCharacter: number;
+  endCharacter: number;
+}
+
+const COMPONENT_TAG_PATTERN = /<x-([a-zA-Z0-9.-]+)/g;
+
+/** Every `<x-name>`/`<x-forms.input>` class-component tag's own name span. */
+export function parseBladeComponentTags(text: string): BladeComponentTagReference[] {
+  const results: BladeComponentTagReference[] = [];
+
+  text.split("\n").forEach((line, lineIndex) => {
+    COMPONENT_TAG_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = COMPONENT_TAG_PATTERN.exec(line))) {
+      const tagName = match[1]!;
+      const startCharacter = match.index + 3; // past "<x-"
+      results.push({ tagName, line: lineIndex, startCharacter, endCharacter: startCharacter + tagName.length });
+    }
+  });
+
+  return results;
+}
+
+function studly(word: string): string {
+  return word.length > 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word;
+}
+
+/**
+ * Fase 10.6: `<x-alert>` → `Alert`; `<x-forms.input>` → `Forms\Input`
+ * (Laravel's own component-tag-to-class convention: dots become nested
+ * namespace segments, dashes within one segment become StudlyCase). Combine
+ * with an `App\View\Components\` prefix to get the full FQN a class
+ * component would be declared at.
+ */
+export function componentClassNameFromTag(tagName: string): string {
+  return tagName
+    .split(".")
+    .map((segment) => segment.split("-").filter(Boolean).map(studly).join(""))
+    .join("\\");
+}
