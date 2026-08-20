@@ -439,6 +439,26 @@ describe("walk", () => {
     });
   });
 
+  it("captures an array-index-access assignment source (Fase 11)", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\n$first = $comments[0];\n$title = $post->comments[0]->title;\n",
+    );
+    const { assignments } = walk(ast);
+    expect(assignments[0]?.source).toEqual({
+      kind: "arrayAccess",
+      on: { kind: "variable", variableName: "comments" },
+    });
+    expect(assignments[1]?.source).toEqual({
+      kind: "propertyAccess",
+      on: {
+        kind: "arrayAccess",
+        on: { kind: "propertyAccess", on: { kind: "variable", variableName: "post" }, propertyName: "comments" },
+      },
+      propertyName: "title",
+    });
+  });
+
   it("records the enclosing class for an assignment inside a method", () => {
     const { ast } = parseDocument(
       "file:///test.php",

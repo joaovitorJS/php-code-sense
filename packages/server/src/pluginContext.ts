@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Location, Position } from "vscode-languageserver/node";
-import { classNameOf, findSymbolByFqn, type CrossFileIndex } from "./indexer/crossFileIndex";
+import { classNameOf, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "./indexer/crossFileIndex";
 import { resolveBareNameFqn } from "./indexer/nameResolution";
 import type { SymbolIndex } from "./indexer/symbolIndex";
 import { isSameOrDescendantOf } from "./types/hierarchy";
@@ -122,7 +122,16 @@ export function createPluginContext(
       if (!returnExpression || returnExpression.kind !== "methodCall") return undefined;
       if (returnExpression.on.kind !== "variable" || returnExpression.on.variableName !== "this") return undefined;
 
-      return { calleeMethodName: returnExpression.methodName, firstArgumentClassName: returnExpression.firstArgumentClassName };
+      return {
+        calleeMethodName: returnExpression.methodName,
+        // Fase 11: resolved to a full FQN (via the *declaring* file's own
+        // namespace/imports) rather than left as the bare `X::class` token —
+        // a plugin's `VirtualMember.type` needs a real, indexable FQN to chain
+        // through, not just whatever short name the source happened to write.
+        firstArgumentClassName: returnExpression.firstArgumentClassName
+          ? resolveReferenceFqn(fileIndex, returnExpression.firstArgumentClassName)
+          : undefined,
+      };
     },
   };
 }

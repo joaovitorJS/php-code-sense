@@ -613,15 +613,16 @@ plugin via dois métodos novos do `PluginContext`: `getMethodReturnCall` e
 `getOwnMethodNames`. Nenhum dos dois sabe o que é "hasMany" — só descrevem a
 forma sintática do método; `eloquent.ts` decide o que ela significa.
 
-Escopo aceito: uma relação singular (`belongsTo`/`hasOne`/...) resolve pro
-FQN real do model relacionado, encadeando normalmente; uma relação plural
-(`hasMany`/...) aparece como `"Collection"` só pra exibição — encadear **pra
-dentro** da coleção (`->first()->title`) não é modelado (o projeto não stuba
-`Illuminate\Database\Eloquent\Collection`/`Builder`), gap documentado, não
-resolvido aqui. Query-builder comum (`where`/`find`/`first`/`get`/...) é
-tratado como se sempre devolvesse o próprio Model, pulando o tipo
-intermediário `Builder` — funciona pro caso comum de encadeamento sem
-fingir modelar o framework inteiro.
+Escopo aceito nesta fase: uma relação singular (`belongsTo`/`hasOne`/...)
+resolve pro FQN real do model relacionado, encadeando normalmente; uma
+relação plural (`hasMany`/...) aparecia como `"Collection"` só pra exibição
+— encadear **pra dentro** da coleção (`->first()->title`) não era modelado.
+**Resolvido na Fase 11**, ver abaixo. Query-builder comum
+(`where`/`find`/`first`/`get`/...) era tratado como se sempre devolvesse o
+próprio Model, pulando o tipo intermediário `Builder` — `get`/`all`/`paginate`
+também corrigidos na Fase 11 pra devolver uma coleção, não o Model direto;
+o `Builder` em si continua não modelado como tipo distinto (aproximação
+aceita, sem prazo pra mudar).
 
 Hover também ganhou seu primeiro hook de plugin (`provideHover`, 6º hook de
 `FrameworkPlugin` — mesmo padrão dos outros 5), usado pelas regras de
@@ -630,6 +631,54 @@ texto simples (mesmo espírito do scanner de Blade — não um parser novo),
 suportando só um nível de chave aninhada. Fora de escopo por enquanto
 (pedido explícito): Livewire (componentes, `wire:*`, `<livewire:x>`) — fica
 pra uma fase futura separada.
+
+### Fase 11 — Collection chaining
+
+- [x] `$post->comments->first()->title` — encadear pra dentro de uma relação
+      plural (não só o autocomplete de exibição da Fase 10)
+- [x] `$post->comments[0]->title` — acesso por índice a um array/coleção
+      tipado, genérico (não específico de Eloquent)
+- [x] `Post::where(...)->get()->first()->title` — `get`/`all`/`paginate`
+      agora devolvem uma coleção do Model, não o Model direto
+
+**Achado que mudou o desenho:** o `PhpType` de array já existente
+(`{ kind: "array"; itemType?; keyType? }`) e o próprio `parseType` (que já
+parseia `"Foo[]"`) já davam conta de representar "coleção de X" sem
+precisar inventar um tipo genérico novo nem stubar
+`Illuminate\Database\Eloquent\Collection` — só faltava o motor saber
+encadear **pra dentro** de um array. Duas peças novas, ambas
+framework-agnósticas no core:
+
+- **Acesso por índice** (`$arr[0]`): `AssignmentSource` ganhou o caso
+  `arrayAccess` (`walk.ts`, node `offsetlookup` do `php-parser`) — qualquer
+  `Foo[]` indexado devolve `Foo`, sem precisar de nenhum plugin (vale pra
+  `@return Foo[]` de PHP puro também, não só Eloquent).
+- **Métodos que "colapsam" um array num elemento** (`->first()`, já que
+  arrays de PHP não têm métodos de verdade — só a convenção de Collection
+  do Laravel tem): 7º hook de `FrameworkPlugin`,
+  `isCollectionElementAccessor?(methodName): boolean` — o core só sabe
+  perguntar "esse nome, chamado sobre um array, devolve um elemento?"; só o
+  plugin Laravel sabe que os nomes são `first`/`last`/`firstOrFail`/`sole`/
+  `pop`/`shift`/`find`.
+
+**Bug pré-existente descoberto e corrigido no processo:** `getMethodReturnCall`
+(`pluginContext.ts`) devolvia `firstArgumentClassName` como o nome **cru**
+escrito no código-fonte (ex: `"Comment"`, não `"App\Models\Comment"`) — para
+uma relação declarada num namespace real (todo projeto Laravel de verdade),
+isso nunca resolvia contra o índice/autoload (que exigem o FQN completo), então
+mesmo o encadeamento de relação singular da Fase 10 (`$post->author->name`)
+já estava quebrado contra projetos reais, só nunca coberto por um teste que
+indexasse um fixture de verdade com namespace. Corrigido resolvendo o nome
+contra o namespace/imports do arquivo onde a relação é declarada, antes de
+devolvê-lo — mesmo mecanismo que `new Post()` já usa (`resolveReferenceFqn`).
+
+Gaps que continuam fora de escopo: `foreach ($post->comments as $c)` (exigiria
+tipagem de variável por escopo de bloco, que o indexador não tem — hoje é
+"last-write-wins" no arquivo inteiro); autocomplete sugerindo
+`first()`/`last()`/etc. logo depois de `$post->comments->` (o hook novo é só
+um predicado nome→booleano, não uma lista enumerável — encadear pra `.title`
+funciona independente disso); `Builder` continua não modelado como tipo
+próprio.
 
 ---
 

@@ -1,6 +1,6 @@
 import type { PluginContext } from "@php-code-sense/shared";
 import { describe, expect, it } from "vitest";
-import { isEloquentModel, provideEloquentVirtualMembers } from "./eloquent";
+import { isEloquentCollectionElementAccessor, isEloquentModel, provideEloquentVirtualMembers } from "./eloquent";
 
 function stubContext(overrides: Partial<PluginContext>): PluginContext {
   return {
@@ -79,7 +79,7 @@ describe("provideEloquentVirtualMembers — relations (Fase 10.1)", () => {
     });
   });
 
-  it("exposes a plural relation (hasMany/...) as a property typed \"Collection\", not the related model directly", () => {
+  it("exposes a plural relation (hasMany/...) as a property typed as an array of the related model's FQN (Fase 11)", () => {
     const context = stubContext({
       isSameOrDescendantOf: () => true,
       getOwnMethodNames: () => ["comments"],
@@ -90,7 +90,21 @@ describe("provideEloquentVirtualMembers — relations (Fase 10.1)", () => {
     expect(provideEloquentVirtualMembers("App\\Models\\Post", context)).toContainEqual({
       name: "comments",
       kind: "property",
-      type: "Collection",
+      type: "App\\Models\\Comment[]",
+    });
+  });
+
+  it("exposes a plural relation with no resolvable related class as an untyped array, not a related-model array", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      getOwnMethodNames: () => ["comments"],
+      getMethodReturnCall: () => ({ calleeMethodName: "hasMany" }), // no firstArgumentClassName
+    });
+
+    expect(provideEloquentVirtualMembers("App\\Models\\Post", context)).toContainEqual({
+      name: "comments",
+      kind: "property",
+      type: "array",
     });
   });
 
@@ -135,8 +149,35 @@ describe("provideEloquentVirtualMembers — query builder (Fase 10.2)", () => {
     expect(members).toContainEqual({ name: "where", kind: "method", isStatic: true, type: "static" });
   });
 
+  it("exposes get/all/paginate as returning a collection of the model, not the model directly (Fase 11)", () => {
+    const context = stubContext({ isSameOrDescendantOf: () => true });
+    const members = provideEloquentVirtualMembers("App\\Models\\Post", context);
+
+    expect(members).toContainEqual({ name: "get", kind: "method", isStatic: true, type: "static[]" });
+    expect(members).toContainEqual({ name: "all", kind: "method", isStatic: true, type: "static[]" });
+    expect(members).toContainEqual({ name: "paginate", kind: "method", isStatic: true, type: "static[]" });
+  });
+
   it("exposes no query-builder methods for a class that isn't an Eloquent model", () => {
     const context = stubContext({ isSameOrDescendantOf: () => false });
     expect(provideEloquentVirtualMembers("App\\Support\\NotAModel", context)).toEqual([]);
+  });
+});
+
+describe("isEloquentCollectionElementAccessor (Fase 11)", () => {
+  it("recognizes Collection methods that collapse to a single element", () => {
+    expect(isEloquentCollectionElementAccessor("first")).toBe(true);
+    expect(isEloquentCollectionElementAccessor("last")).toBe(true);
+    expect(isEloquentCollectionElementAccessor("firstOrFail")).toBe(true);
+    expect(isEloquentCollectionElementAccessor("sole")).toBe(true);
+    expect(isEloquentCollectionElementAccessor("pop")).toBe(true);
+    expect(isEloquentCollectionElementAccessor("shift")).toBe(true);
+    expect(isEloquentCollectionElementAccessor("find")).toBe(true);
+  });
+
+  it("doesn't recognize a method that returns a new collection, not a single element", () => {
+    expect(isEloquentCollectionElementAccessor("filter")).toBe(false);
+    expect(isEloquentCollectionElementAccessor("map")).toBe(false);
+    expect(isEloquentCollectionElementAccessor("pluck")).toBe(false);
   });
 });

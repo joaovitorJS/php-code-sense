@@ -56,10 +56,15 @@ const RELATION_METHODS: Record<string, "one" | "many"> = {
  * Scope: a singular relation (`belongsTo`/`hasOne`/...) resolves to the real
  * related model class, so `$post->author->name` chains normally through the
  * core's own property resolution — no new type modeling needed. A plural
- * relation (`hasMany`/...) surfaces as `"Collection"` for display only;
- * chaining *into* the collection (`->first()->title`) isn't modeled (this
- * project doesn't stub `Illuminate\Database\Eloquent\Collection`) — a
- * documented gap, not attempted here.
+ * relation (`hasMany`/...) surfaces as `RelatedModel[]` (Fase 11) — the
+ * core's own array `PhpType` already knows how to chain `->first()`/`[0]`
+ * into an `itemType`, via `isCollectionElementAccessor` below and the core's
+ * `arrayAccess` handling, so this project still never stubs
+ * `Illuminate\Database\Eloquent\Collection` as a real class. Remaining gaps:
+ * `foreach ($post->comments as $c)` (would need block-scoped variable typing
+ * the indexer doesn't have) and autocomplete suggesting `first()`/`last()`/etc.
+ * right after `$post->comments->` (this only makes `->title` *resolve* once
+ * typed, it doesn't teach completion to suggest the accessor names).
  */
 function provideRelationVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
   if (!isEloquentModel(fqn, context)) return [];
@@ -76,7 +81,11 @@ function provideRelationVirtualMembers(fqn: string, context: PluginContext): Vir
     if (arity === "one" && call.firstArgumentClassName) {
       members.push({ name: methodName, kind: "property", type: call.firstArgumentClassName });
     } else if (arity === "many") {
-      members.push({ name: methodName, kind: "property", type: "Collection" });
+      members.push({
+        name: methodName,
+        kind: "property",
+        type: call.firstArgumentClassName ? `${call.firstArgumentClassName}[]` : "array",
+      });
     }
   }
 
@@ -95,7 +104,7 @@ function provideRelationVirtualMembers(fqn: string, context: PluginContext): Vir
  * `Post::method()`, even though Eloquent's `Model::__call` technically also
  * forwards these from a hydrated instance.
  */
-const QUERY_BUILDER_METHOD_NAMES = [
+const QUERY_BUILDER_SCALAR_METHOD_NAMES = [
   "where",
   "orWhere",
   "whereIn",
@@ -108,22 +117,44 @@ const QUERY_BUILDER_METHOD_NAMES = [
   "firstOrFail",
   "firstOrCreate",
   "firstOrNew",
-  "get",
-  "all",
   "create",
   "update",
   "updateOrCreate",
-  "paginate",
   "with",
   "orderBy",
   "latest",
   "oldest",
 ];
 
+/**
+ * Fase 11: unlike the scalar methods above, these actually return a
+ * Collection/paginator of Models, not a single Model — `type: "static[]"`
+ * resolves to `RelatedModel[]` the same way a plural relation does, so
+ * `Post::where(...)->get()->first()->title` chains through
+ * `isCollectionElementAccessor` below instead of pretending `get()` hands
+ * back a single Model directly.
+ */
+const QUERY_BUILDER_COLLECTION_METHOD_NAMES = ["get", "all", "paginate"];
+
 function provideQueryBuilderVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
   if (!isEloquentModel(fqn, context)) return [];
 
-  return QUERY_BUILDER_METHOD_NAMES.map((name) => ({ name, kind: "method" as const, isStatic: true, type: "static" }));
+  return [
+    ...QUERY_BUILDER_SCALAR_METHOD_NAMES.map((name) => ({ name, kind: "method" as const, isStatic: true, type: "static" })),
+    ...QUERY_BUILDER_COLLECTION_METHOD_NAMES.map((name) => ({ name, kind: "method" as const, isStatic: true, type: "static[]" })),
+  ];
+}
+
+/**
+ * Fase 11: the Eloquent Collection methods that collapse a plural relation or
+ * query-builder result down to a single element — wired to `FrameworkPlugin`'s
+ * `isCollectionElementAccessor` hook so the core can chain
+ * `$post->comments->first()->title` without knowing what a Collection is.
+ */
+const COLLECTION_ELEMENT_ACCESSOR_METHOD_NAMES = new Set(["first", "last", "firstOrFail", "sole", "pop", "shift", "find"]);
+
+export function isEloquentCollectionElementAccessor(methodName: string): boolean {
+  return COLLECTION_ELEMENT_ACCESSOR_METHOD_NAMES.has(methodName);
 }
 
 export function provideEloquentVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {

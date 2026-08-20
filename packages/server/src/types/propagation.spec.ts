@@ -6,6 +6,7 @@ import { SymbolIndex } from "../indexer/symbolIndex";
 import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
+import { createPluginContext } from "../pluginContext";
 import { inferVariableTypeAtPosition, receiverClassFqn } from "./propagation";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
@@ -215,5 +216,107 @@ describe("Fase 10: falls back to a plugin's provideVirtualMembers when the core 
 
     const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "author", END, undefined, 0, plugins, fakeContext);
     expect(type).toEqual({ kind: "class", name: "Comment" });
+  });
+});
+
+describe("Fase 11: collection chaining — array itemType, arrayAccess, and isCollectionElementAccessor", () => {
+  const fakeContext = {} as PluginContext;
+
+  it("chains a method call recognized as a collection-element-accessor into the array's itemType", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass Comment {}\nclass Post {}\n$post = new Post();\n$title = $post->comments->first();\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const plugins: FrameworkPlugin[] = [
+      {
+        name: "fake",
+        provideVirtualMembers: (fqn) => (fqn === "Post" ? [{ name: "comments", kind: "property", type: "Comment[]" }] : []),
+        isCollectionElementAccessor: (methodName) => methodName === "first",
+      },
+    ];
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "title", END, undefined, 0, plugins, fakeContext);
+    expect(type).toEqual({ kind: "class", name: "Comment" });
+  });
+
+  it("a method not recognized as a collection-element-accessor doesn't resolve on an array receiver", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass Comment {}\nclass Post {}\n$post = new Post();\n$title = $post->comments->somethingElse();\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const plugins: FrameworkPlugin[] = [
+      {
+        name: "fake",
+        provideVirtualMembers: (fqn) => (fqn === "Post" ? [{ name: "comments", kind: "property", type: "Comment[]" }] : []),
+        isCollectionElementAccessor: (methodName) => methodName === "first",
+      },
+    ];
+
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "title", END, undefined, 0, plugins, fakeContext)).toBeUndefined();
+  });
+
+  it("resolves array-index access ($post->comments[0]) to the array's itemType", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass Comment {}\nclass Post {}\n$post = new Post();\n$first = $post->comments[0];\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const plugins: FrameworkPlugin[] = [
+      { name: "fake", provideVirtualMembers: (fqn) => (fqn === "Post" ? [{ name: "comments", kind: "property", type: "Comment[]" }] : []) },
+    ];
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "first", END, undefined, 0, plugins, fakeContext);
+    expect(type).toEqual({ kind: "class", name: "Comment" });
+  });
+
+  it('resolves a virtual method typed "static[]" (e.g. Eloquent\'s get()/all()) to an array of the receiver\'s own class', () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nclass Post {}\n$post = new Post();\n$one = $post->get()->first();\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const plugins: FrameworkPlugin[] = [
+      {
+        name: "fake",
+        provideVirtualMembers: (fqn) => (fqn === "Post" ? [{ name: "get", kind: "method", type: "static[]" }] : []),
+        isCollectionElementAccessor: (methodName) => methodName === "first",
+      },
+    ];
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "one", END, undefined, 0, plugins, fakeContext);
+    expect(type).toEqual({ kind: "class", name: "Post" });
+  });
+
+  it("against the real fixture: Post->comments->first()->id resolves through the real hasMany relation and Comment's @property docblock", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+    const pluginContext = createPluginContext(index, crossFileIndex);
+
+    const uri = pathToFileURL(`${FIXTURE_ROOT}/app/Models/__fase11_test.php`).href;
+    const fileIndex = index.indexDocument(
+      parseDocument(uri, "<?php\nnamespace App\\Models;\n$post = new Post();\n$id = $post->comments->first()->id;\n"),
+    );
+
+    // Mirrors eloquent.ts's own "many" relation mapping (Fase 11), without
+    // importing packages/laravel-plugin from packages/server (CLAUDE.md §1) —
+    // real indexing/parsing/cross-file resolution against the real fixture,
+    // just the plugin's method-name→relation-arity table stays test-local.
+    const plugins: FrameworkPlugin[] = [
+      {
+        name: "fake-eloquent",
+        provideVirtualMembers: (fqn, ctx) => {
+          const call = ctx.getMethodReturnCall(fqn, "comments");
+          return call?.calleeMethodName === "hasMany" && call.firstArgumentClassName
+            ? [{ name: "comments", kind: "property" as const, type: `${call.firstArgumentClassName}[]` }]
+            : [];
+        },
+        isCollectionElementAccessor: (methodName) => methodName === "first",
+      },
+    ];
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "id", END, undefined, 0, plugins, pluginContext);
+    expect(type).toEqual({ kind: "scalar", name: "int" });
   });
 });

@@ -14,6 +14,11 @@ function classFqnOf(type: PhpType | undefined): string | undefined {
   return type?.kind === "class" ? type.name : undefined;
 }
 
+/** Whether some registered plugin recognizes `methodName` as "collapses an array/collection-typed receiver to one of its elements" (e.g. Eloquent's `Collection::first()`) — the core only knows arrays might have plugin-defined methods like this, never which names those are. */
+function isCollectionElementAccessor(plugins: readonly FrameworkPlugin[], methodName: string): boolean {
+  return plugins.some((plugin) => plugin.isCollectionElementAccessor?.(methodName));
+}
+
 const MAX_DEPTH = 10;
 
 function resolveAssignmentSource(
@@ -71,6 +76,9 @@ function resolveAssignmentSource(
         plugins,
         pluginContext,
       );
+      if (onType?.kind === "array" && onType.itemType && isCollectionElementAccessor(plugins, source.methodName)) {
+        return onType.itemType;
+      }
       const fqn = classFqnOf(onType);
       return fqn ? findMethodReturnType(symbolIndex, crossFileIndex, fqn, source.methodName, plugins, pluginContext) : undefined;
     }
@@ -88,6 +96,20 @@ function resolveAssignmentSource(
       );
       const fqn = classFqnOf(onType);
       return fqn ? findPropertyType(symbolIndex, crossFileIndex, fqn, source.propertyName, plugins, pluginContext) : undefined;
+    }
+    case "arrayAccess": {
+      const onType = resolveAssignmentSource(
+        symbolIndex,
+        crossFileIndex,
+        fileIndex,
+        source.on,
+        containerClassName,
+        position,
+        depth + 1,
+        plugins,
+        pluginContext,
+      );
+      return onType?.kind === "array" ? onType.itemType : undefined;
     }
     case "unknown":
       return undefined;

@@ -1,6 +1,6 @@
 import type { CompletionItem, FrameworkPlugin, Location, PluginContext, PluginHoverContent, Position, SymbolLocation } from "@php-code-sense/shared";
 import { resolveFacadeTargetClass } from "./facades";
-import { provideEloquentVirtualMembers } from "./eloquent";
+import { isEloquentCollectionElementAccessor, provideEloquentVirtualMembers } from "./eloquent";
 import { provideEnvCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
 import { provideBladeCompletionItems, provideBladeDefinition } from "./blade";
 import { provideValidationRuleCompletionItems, provideValidationRuleHover } from "./validationRules";
@@ -47,4 +47,5 @@ export const laravelPlugin: FrameworkPlugin = {
   provideDefinition: provideBladeDefinition,
   provideCompletionItems,
   provideHover,
+  isCollectionElementAccessor: isEloquentCollectionElementAccessor,
 };

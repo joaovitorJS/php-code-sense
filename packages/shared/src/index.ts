@@ -102,4 +102,6 @@ export interface FrameworkPlugin {
   resolveMagicString?(reference: MagicStringReference, from: SymbolLocation, context: PluginContext): Location | undefined;
   /** Fase 10: hover content this plugin can offer at `position` (e.g. a validation rule's description) — tried before the core's own hover fallback. */
   provideHover?(uri: string, position: Position, context: PluginContext): PluginHoverContent | undefined;
+  /** Fase 11: whether calling `methodName` on an array/collection-typed value yields a single element of it (e.g. Eloquent's `Collection::first()`) — lets the core "chain into" a plugin's collection convention (`$post->comments->first()->title`) without knowing what the collection class actually is. */
+  isCollectionElementAccessor?(methodName: string): boolean;
 }

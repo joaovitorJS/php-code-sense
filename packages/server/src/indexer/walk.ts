@@ -168,6 +168,8 @@ export type AssignmentSource =
       firstArgumentClassName?: string;
     }
   | { kind: "propertyAccess"; on: AssignmentSource; propertyName: string }
+  /** `$arr[0]`/`$arr['key']` — framework-agnostic: any `Foo[]`-typed expression indexed this way is a `Foo`, regardless of the actual index value. */
+  | { kind: "arrayAccess"; on: AssignmentSource }
   | { kind: "literal"; type: PhpType }
   | { kind: "unknown" };
 
@@ -828,6 +830,8 @@ export function walk(program: Program): WalkResult {
         const propertyName = isNode(node.offset) ? nodeName(node.offset) : undefined;
         return propertyName ? { kind: "propertyAccess", on: describeAssignmentSource(node.what), propertyName } : { kind: "unknown" };
       }
+      case "offsetlookup":
+        return { kind: "arrayAccess", on: describeAssignmentSource(node.what) };
       default:
         return { kind: "unknown" };
     }

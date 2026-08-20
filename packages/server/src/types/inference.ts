@@ -11,6 +11,13 @@ import { parseType, type PhpType } from "./phpType";
  */
 function resolveSelfStatic(type: PhpType, concreteClassName: string): PhpType {
   if (type.kind === "self" || type.kind === "static") return { kind: "class", name: concreteClassName };
+  if (type.kind === "array" && (type.itemType || type.keyType)) {
+    return {
+      kind: "array",
+      itemType: type.itemType && resolveSelfStatic(type.itemType, concreteClassName),
+      keyType: type.keyType && resolveSelfStatic(type.keyType, concreteClassName),
+    };
+  }
   return type;
 }
 

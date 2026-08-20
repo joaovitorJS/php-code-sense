@@ -133,7 +133,7 @@ describe("createPluginContext", () => {
 
     expect(context.getMethodReturnCall("App\\Models\\Post", "comments")).toEqual({
       calleeMethodName: "hasMany",
-      firstArgumentClassName: "Comment",
+      firstArgumentClassName: "App\\Models\\Comment",
     });
   });
 
@@ -170,13 +170,13 @@ describe("createPluginContext", () => {
     expect(context.getOwnMethodNames("App\\Models\\Post")).toContain("comments");
     expect(context.getMethodReturnCall("App\\Models\\Post", "comments")).toEqual({
       calleeMethodName: "hasMany",
-      firstArgumentClassName: "Comment",
+      firstArgumentClassName: "App\\Models\\Comment",
     });
 
     expect(context.getOwnMethodNames("App\\Models\\Comment")).toContain("post");
     expect(context.getMethodReturnCall("App\\Models\\Comment", "post")).toEqual({
       calleeMethodName: "belongsTo",
-      firstArgumentClassName: "Post",
+      firstArgumentClassName: "App\\Models\\Post",
     });
   });
 });
