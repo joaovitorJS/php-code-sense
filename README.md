@@ -628,9 +628,9 @@ Hover também ganhou seu primeiro hook de plugin (`provideHover`, 6º hook de
 `FrameworkPlugin` — mesmo padrão dos outros 5), usado pelas regras de
 validação; `config()`/`env()` navegam até a linha certa via uma busca de
 texto simples (mesmo espírito do scanner de Blade — não um parser novo),
-suportando só um nível de chave aninhada. Fora de escopo por enquanto
-(pedido explícito): Livewire (componentes, `wire:*`, `<livewire:x>`) — fica
-pra uma fase futura separada.
+suportando só um nível de chave aninhada. Fora de escopo (pedido explícito
+do usuário): Livewire (componentes, `wire:*`, `<livewire:x>`) — gap
+conhecido, sem fase planejada por enquanto.
 
 ### Fase 11 — Collection chaining
 
@@ -679,6 +679,83 @@ tipagem de variável por escopo de bloco, que o indexador não tem — hoje é
 um predicado nome→booleano, não uma lista enumerável — encadear pra `.title`
 funciona independente disso); `Builder` continua não modelado como tipo
 próprio.
+
+### Fase 12 — Editor UX moderna (LSP)
+
+Comparativo com Intelephense/DevSense (https://intelephense.com/,
+https://docs.devsense.com/vscode/): features de LSP modernas que reaproveitam
+o motor de tipos/indexador já existentes, sem exigir conhecimento novo de
+linguagem — só providers novos consumindo o que já foi construído.
+
+- [ ] `textDocument/inlayHint` — tipo inferido e nome de parâmetro inline no
+      editor, direto de `inferVariableTypeAtPosition`/`findMethodReturnType`
+- [ ] `textDocument/selectionRange` (Smart Select) — expandir/encolher
+      seleção pela árvore sintática
+- [ ] Code Lens — contagem de referências, indicador de override, uso de
+      trait
+- [ ] Document Links — `require`/`include`/`@see` clicáveis
+- [ ] `textDocument/implementation` dedicado — hoje só temos via
+      find-references de implements/extends (Fase 9)
+
+**Marco:** a extensão passa a "parecer" tão moderna quanto Intelephense/
+DevSense na superfície do editor, sem nenhuma mudança no motor de tipos.
+
+### Fase 13 — Refatoração e code actions avançadas
+
+- [ ] Auto-import — code action que gera `use Foo\Bar;` ao referenciar uma
+      classe não importada
+- [ ] Rename de classe move/renomeia o arquivo pra bater com PSR-4 (hoje o
+      rename da Fase 9 só atualiza referências, nunca move arquivo)
+- [ ] Generate PHPDoc — code action que gera o boilerplate de docblock
+- [ ] Implement abstract methods — code action que gera os stubs dos
+      métodos abstratos faltantes
+
+**Marco:** menos digitação manual pro dia a dia — importar, documentar e
+implementar interfaces vira um comando, não trabalho manual.
+
+### Fase 14 — Type engine avançado
+
+- [ ] Type narrowing — `instanceof`/`is_string()`/etc. estreitando o tipo de
+      uma variável dentro de um bloco `if` (hoje o motor é "last-write-wins"
+      no arquivo inteiro, sem análise de fluxo/branch)
+- [ ] Generics/templates — `@template`, `@template-extends`, `key-of<T>`,
+      `value-of<T>` (hoje `array<K,V>` é o único "genérico" suportado)
+
+**Nota de risco:** a fase mais arquitetural das cinco — branch merging e
+generics de verdade provavelmente exigem repensar `PhpType` e
+`resolveAssignmentSource`, não só uma extensão aditiva como as fases
+anteriores.
+
+**Marco:** o motor de tipos deixa de tratar cada arquivo como um bloco único
+sem ramificação, e passa a entender parâmetros de tipo genéricos declarados
+via docblock.
+
+### Fase 15 — Laravel: dados de Model mais ricos
+
+- [ ] Colunas de Model via migration (`Schema::create`/`Schema::table`) —
+      autocomplete de coluna mesmo sem `$fillable` típico ou docblock manual
+- [ ] `@mixin` em Facades — seguir o docblock da classe real pra achar
+      métodos do Facade
+- [ ] `route('nome', [...])` sugerindo os parâmetros nomeados da rota (hoje
+      só resolvemos o nome da rota pro arquivo)
+- [ ] Arquivo de hints manual estilo `ide.json` — usuário declara tipos/
+      métodos mágicos sem precisar de docblock no código
+
+**Marco:** autocomplete de coluna funciona no caso comum de projeto Laravel
+real (migration como fonte da verdade), não só quando o dev documentou tudo
+manualmente.
+
+### Fase 16 — Blade avançado
+
+- [ ] Diretivas customizadas — escanear `Blade::directive()`/`Blade::if()`
+      do próprio projeto, não só a lista fixa de diretivas nativas da Fase 10
+- [ ] Completion de nome de seção (`@section`/`@yield`) através da cadeia de
+      `@extends`
+- [ ] `asset()`/`storage_path()`/`mix()` resolvendo pro arquivo real (mesmo
+      padrão de `env()`/`view()`/`config()` já existente)
+
+**Marco:** Blade deixa de reconhecer só convenções nativas do framework e
+passa a entender extensões que o próprio projeto declarou.
 
 ---
 
@@ -734,3 +811,5 @@ pnpm run validate:real-project
 - [Language Server Protocol Spec](https://microsoft.github.io/language-server-protocol/)
 - [`glayzzle/php-parser`](https://github.com/glayzzle/php-parser)
 - [`JetBrains/phpstorm-stubs`](https://github.com/JetBrains/phpstorm-stubs)
+- [Intelephense](https://intelephense.com/) — comparativo de features (Fases 12-14)
+- [DevSense PHP Tools docs](https://docs.devsense.com/vscode/) — comparativo de features Laravel/Blade (Fases 15-16)
