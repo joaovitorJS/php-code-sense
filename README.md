@@ -25,13 +25,19 @@ nvm use   # Node 20.20.2 (.nvmrc) — engines exige node ">=20 <21"
 pnpm install
 ```
 
-- **`git submodule update --init` é obrigatório.** O repo usa
-  `vendor/phpstorm-stubs` (submodule apontando pro
-  [`JetBrains/phpstorm-stubs`](https://github.com/JetBrains/phpstorm-stubs))
-  para os stubs do PHP core (Fase 3.10). Sem isso, `vendor/phpstorm-stubs`
-  fica vazio e o servidor simplesmente não indexa símbolos nativos (`DateTime`,
-  `PDO`, `array_map`, etc.) — falha silenciosa, não quebra a extensão, mas
-  autocomplete/inferência pra código nativo do PHP não funciona.
+- **`git submodule update --init` é obrigatório.** O repo usa dois submodules:
+  - `vendor/phpstorm-stubs` (aponta pro
+    [`JetBrains/phpstorm-stubs`](https://github.com/JetBrains/phpstorm-stubs))
+    para os stubs do PHP core (Fase 3.10). Sem isso, `vendor/phpstorm-stubs`
+    fica vazio e o servidor simplesmente não indexa símbolos nativos
+    (`DateTime`, `PDO`, `array_map`, etc.) — falha silenciosa, não quebra a
+    extensão, mas autocomplete/inferência pra código nativo do PHP não
+    funciona.
+  - `fixtures/real-world/bookstack` (aponta pro
+    [`BookStack`](https://codeberg.org/bookstack/bookstack), pinado num
+    commit/tag fixo) — projeto Laravel real usado pela validação em CI
+    (seção 7). Só é necessário se for rodar
+    `pnpm run validate:real-project` localmente.
 - Node precisa ser a versão do `.nvmrc` (20.20.2) — é a única com `pnpm` já
   instalado neste ambiente de dev; confira o `.nvmrc`/`engines` do
   `package.json` se estiver em outra máquina.
@@ -638,7 +644,36 @@ pra uma fase futura separada.
 
 ## 7. Critério de validação
 
-Manter uma suíte de **projetos Laravel reais** (open source, pacotes populares) como testes de aceitação. A cada fase, rodar a extensão contra esses projetos e medir manualmente quantos `ctrl+click`/autocompletes funcionam corretamente. Métrica mais honesta de progresso do que "features implementadas".
+CI (`.github/workflows/ci.yml`) roda em todo PR/push pra `main`, em dois jobs:
+
+- **`build-test-lint`** — `pnpm run build && pnpm run test && pnpm run lint`
+  no monorepo inteiro.
+- **`validate-real-project`** — empacota o bundle real (`pnpm run
+  package:client`) e roda `pnpm run validate:real-project`
+  (`scripts/validate-real-project.mjs`): sobe o server via LSP cru sobre
+  stdio (mesmo bundle que a extensão carrega) contra
+  `fixtures/real-world/bookstack` — um projeto Laravel real (BookStack,
+  MIT, vendorizado como git submodule e pinado num commit/tag fixo, não
+  a branch default, pra não quebrar CI por causa de refactors upstream) —
+  e verifica um punhado fixo de `textDocument/definition`,
+  `textDocument/hover`, `workspace/symbol` e `textDocument/completion`,
+  falhando o job se alguma checagem não se comportar como esperado ou se o
+  indexador não terminar/lançar exceção. Também loga (informativo, sem gate)
+  contagem de símbolos indexados e diagnósticos publicados, pra detectar
+  explosões de falso-positivo entre execuções.
+
+Isso automatiza a régua mínima de "a extensão funciona contra código Laravel
+de verdade, não só contra a fixture sintética" — mas não substitui
+completamente o processo manual: ainda vale, de tempos em tempos, rodar a
+extensão manualmente contra projetos maiores/mais variados e medir quantos
+`ctrl+click`/autocompletes funcionam corretamente, sobretudo pra casos que o
+script fixo não cobre. Pra rodar a validação localmente:
+
+```bash
+git submodule update --init --recursive fixtures/real-world/bookstack
+pnpm run package:client
+pnpm run validate:real-project
+```
 
 ---
 

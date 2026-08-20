@@ -1,3 +1,7 @@
 [submodule "vendor/phpstorm-stubs"]
 	path = vendor/phpstorm-stubs
 	url = https://github.com/JetBrains/phpstorm-stubs.git
+[submodule "fixtures/real-world/bookstack"]
+	path = fixtures/real-world/bookstack
+	url = https://codeberg.org/bookstack/bookstack.git
+	shallow = true

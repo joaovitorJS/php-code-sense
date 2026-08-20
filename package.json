@@ -12,6 +12,7 @@
     "test": "nx run-many -t test",
     "lint": "nx run-many -t lint",
     "package:client": "nx run client:package",
+    "validate:real-project": "node scripts/validate-real-project.mjs",
     "watch:esbuild": "nx watch --projects=client -- nx run client:bundle",
     "watch:tsc": "nx watch --projects=server,shared,laravel-plugin -- nx run-many -t build --projects=server,shared,laravel-plugin"
   },
