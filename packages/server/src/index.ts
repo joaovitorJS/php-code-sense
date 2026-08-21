@@ -36,6 +36,7 @@ import { createImplementationHandler } from "./providers/implementation";
 import { createDocumentHighlightHandler } from "./providers/documentHighlight";
 import { createFormattingHandler } from "./providers/formatting";
 import { createFoldingRangeHandler } from "./providers/foldingRange";
+import { createTypeDefinitionHandler } from "./providers/typeDefinition";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
@@ -116,6 +117,7 @@ export function startServer(): void {
         implementationProvider: true,
         documentFormattingProvider: config.formattingEnabled,
         foldingRangeProvider: true,
+        typeDefinitionProvider: true,
       },
     };
   });
@@ -308,6 +310,10 @@ export function startServer(): void {
     createFormattingHandler(getDocumentText, crossFileIndex?.getRootPath(), config)(params),
   );
   connection.onFoldingRanges((params) => createFoldingRangeHandler(getDocumentText)(params));
+  connection.onTypeDefinition((params) => {
+    const { plugins, pluginContext } = activePlugins();
+    return createTypeDefinitionHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+  });
   connection.onPrepareRename((params) => {
     const { plugins, pluginContext } = activePlugins();
     return createPrepareRenameHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);

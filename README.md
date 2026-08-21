@@ -932,7 +932,7 @@ genérico, sem nenhum conhecimento de framework).
       `rangeFormatting` ficou de fora, ver achados abaixo)
 - [x] **17.3** Code Folding — regiões dobráveis (classes, funções, blocos,
       docblocks) via `textDocument/foldingRange`
-- [ ] **17.4** Go to Type Definition — navegar pro *tipo* de uma variável,
+- [x] **17.4** Go to Type Definition — navegar pro *tipo* de uma variável,
       não pra declaração do próprio símbolo (`textDocument/typeDefinition`)
 - [ ] **17.5** Go to Declaration — navegar pra declaração inicial de um
       símbolo (`textDocument/declaration`)
@@ -1009,6 +1009,26 @@ rastrear o nó-pai só pra esse caso raro; PHP não tem bloco de import
 agrupável como JS/TS, então nenhuma região `"imports"` é tentada; um
 cabeçalho de `for`/`foreach`/`while` que ocupe várias linhas antes do `{`
 não entra no fold (raríssimo em código real).
+
+**Achados (17.4):** a máquina de inferência de tipos já existia quase
+inteira — `inferVariableTypeAtPosition` (`types/propagation.ts`) já é
+exatamente o que `rename.ts`/`documentHighlight.ts` usam pra resolver o
+receptor de `$x->metodo()`; só faltava um provider novo consultando isso a
+partir de uma posição. Escopo deliberadamente restrito a variáveis
+(incluindo `$this`), batendo com a própria descrição da feature — **não**
+cobre `$post->propriedade` (acesso solto, sem `()`): confirmado que
+`walk.ts` nunca captura uma referência posicional pra esse caso hoje (só
+`$post->metodo()`, via `visitMethodCall`, gera uma `ReferenceEntry`) —
+suportar isso pediria uma captura nova no indexador (novo
+`ReferenceEntry.kind`, bump de `CACHE_FORMAT_VERSION`), escopo maior que
+"reaproveitar o que já existe". Em compensação, uma extensão deliberada de
+custo baixo: `receiverClassFqn` (usado por outros providers) só
+desembrulha `PhpType.kind === "class"` — o novo `classFqnOfType` também
+segue `generic` (`Collection<Post>`), `nullable` (`Post|null`, comuníssimo
+em retornos de `find()`) e `array` (`Comment[]`, o formato de toda relação
+plural do Eloquent desde a Fase 11), como função própria testada
+isoladamente, sem alterar o comportamento de `receiverClassFqn` pros
+providers que já dependem dele.
 
 ---
 
