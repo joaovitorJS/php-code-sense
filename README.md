@@ -934,7 +934,7 @@ genérico, sem nenhum conhecimento de framework).
       docblocks) via `textDocument/foldingRange`
 - [x] **17.4** Go to Type Definition — navegar pro *tipo* de uma variável,
       não pra declaração do próprio símbolo (`textDocument/typeDefinition`)
-- [ ] **17.5** Go to Declaration — navegar pra declaração inicial de um
+- [x] **17.5** Go to Declaration — navegar pra declaração inicial de um
       símbolo (`textDocument/declaration`)
 - [ ] **17.6** Type Hierarchy — expor como feature LSP própria
       (`textDocument/prepareTypeHierarchy` + supertypes/subtypes),
@@ -1029,6 +1029,24 @@ em retornos de `find()`) e `array` (`Comment[]`, o formato de toda relação
 plural do Eloquent desde a Fase 11), como função própria testada
 isoladamente, sem alterar o comportamento de `receiverClassFqn` pros
 providers que já dependem dele.
+
+**Achados (17.5):** PHP não tem o split declaração/definição que justifica
+essa distinção em C/C++ (protótipo em header vs implementação) — uma
+classe/função/constante só tem UM lugar onde é declarada, exatamente o que
+`textDocument/definition` já resolve (ferramentas PHP reais como o
+PhpStorm tratam as duas ações como uma só, pra maioria dos casos). Por
+isso `declaration.ts` delega direto pra `createDefinitionHandler`
+(`definition.ts`) nesses casos — zero lógica nova. A única distinção real
+que faltava cobrir: variáveis locais. `definition.ts` não fazia nada útil
+com uma referência de variável solta, mas "declaração inicial" tem sentido
+concreto aqui — a primeira atribuição dentro do escopo (reaproveitando o
+mesmo padrão de escopo por `findEnclosingFunctionSymbol` que o alvo
+`variable` de `rename.ts` já usa, só que pegando a posição mais cedo em
+vez de coletar todas). Gap aceito: um parâmetro nunca reatribuído não tem
+nenhuma atribuição indexada pra saltar — `TypedParameter` (Fase 3.7) não
+guarda o range do próprio token na assinatura, e adicionar isso pediria
+uma captura nova no indexador (mesma classe de decisão já tomada na Fase
+17.4 pra acesso a propriedade).
 
 ---
 
