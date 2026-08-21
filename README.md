@@ -930,7 +930,7 @@ genérico, sem nenhum conhecimento de framework).
       sob o cursor dentro do arquivo atual (`textDocument/documentHighlight`)
 - [x] **17.2** Formatting — formatar o documento inteiro (`textDocument/formatting`;
       `rangeFormatting` ficou de fora, ver achados abaixo)
-- [ ] **17.3** Code Folding — regiões dobráveis (classes, funções, blocos,
+- [x] **17.3** Code Folding — regiões dobráveis (classes, funções, blocos,
       docblocks) via `textDocument/foldingRange`
 - [ ] **17.4** Go to Type Definition — navegar pro *tipo* de uma variável,
       não pra declaração do próprio símbolo (`textDocument/typeDefinition`)
@@ -986,6 +986,29 @@ bem menos comum em projetos Laravel). Testado com um `vendor/bin/pint` FAKE
 na fixture (um script Node determinístico, não o Pint de verdade) — prova o
 pipeline completo (detecção → spawn → arquivo temporário → leitura → diff)
 sem exigir PHP/Composer instalados pra rodar a suíte de testes.
+
+**Achados (17.3):** o design ficou bem mais simples do que o esperado
+graças a como o `php-parser` já estrutura a AST — verificado via `node -e`
+(mesma técnica de fases anteriores): TODO corpo delimitado por chaves (de
+método, closure, `if`/`elseif`/`else`, `for`, `foreach`, `while`, `do`,
+`switch`, `case`, `try`/`catch`/`finally`) já é um nó genérico `kind: "block"`
+com seu próprio `.loc` — dobrar em todo nó `block` cobre "funções" E
+"blocos" ao mesmo tempo, sem enumerar cada estrutura de controle uma por
+uma. Só faltou `class`/`interface`/`trait`/`enum` (corpo de classe não vem
+embrulhado num `block` separado) e `array` (literal multi-linha, de graça).
+Pra docblocks, `program.comments` do `php-parser` expõe uma lista PLANA de
+todo comentário do arquivo — não depende de estar anexado a uma declaração
+via `leadingComments` — então um bloco `/* */` solto (não documentando
+nada) dobra igual a um docblock de verdade. Nenhuma deduplicação foi
+necessária (confirmado empiricamente que os kinds escolhidos nunca
+produzem o mesmo span ao mesmo tempo). **Gaps aceitos, documentados:** o
+corpo de um `case` dentro de `switch` é um `block` cujo span começa uma
+linha DEPOIS da linha `case X:` (o `block` só cobre as declarações
+executáveis) — dobrar por esse `block` é levemente subótimo, mas evita
+rastrear o nó-pai só pra esse caso raro; PHP não tem bloco de import
+agrupável como JS/TS, então nenhuma região `"imports"` é tentada; um
+cabeçalho de `for`/`foreach`/`while` que ocupe várias linhas antes do `{`
+não entra no fold (raríssimo em código real).
 
 ---
 
