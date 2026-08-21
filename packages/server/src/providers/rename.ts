@@ -11,13 +11,14 @@ import { receiverClassFqn } from "../types/propagation";
 
 const CLASSLIKE_KINDS: SymbolKind[] = ["class", "interface", "trait", "enum"];
 
-type RenameTarget =
+/** Exported for `documentHighlight.ts` (Fase 17.1) — the same "what is the cursor actually on" dispatch a rename needs is also exactly what a same-file highlight needs, just scoped differently once resolved. */
+export type RenameTarget =
   | { kind: "classlike"; fqn: string }
   | { kind: "function"; fqn: string }
   | { kind: "method"; declaringFqn: string; methodName: string }
   | { kind: "variable"; uri: string; scopeRange?: Range; variableName: string };
 
-interface RenameHit {
+export interface RenameHit {
   target: RenameTarget;
   range: Range;
   placeholder: string;
@@ -46,7 +47,7 @@ function declaringFqnOf(fileIndex: FileIndex, symbol: IndexedSymbol): string {
  * attempting a risky partial rename — same philosophy as the diagnostics
  * pass (Fase 7.2) and the method-rename identity check below.
  */
-function resolveRenameHit(
+export function resolveRenameHit(
   index: SymbolIndex,
   crossFileIndex: CrossFileIndex | undefined,
   uri: string,

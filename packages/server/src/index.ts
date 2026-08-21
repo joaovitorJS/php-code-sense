@@ -33,6 +33,7 @@ import { createSelectionRangeHandler } from "./providers/selectionRange";
 import { createCodeLensHandler } from "./providers/codeLens";
 import { createDocumentLinkHandler } from "./providers/documentLink";
 import { createImplementationHandler } from "./providers/implementation";
+import { createDocumentHighlightHandler } from "./providers/documentHighlight";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
@@ -99,6 +100,7 @@ export function startServer(): void {
         hoverProvider: true,
         definitionProvider: true,
         referencesProvider: true,
+        documentHighlightProvider: true,
         completionProvider: { triggerCharacters: ["\\", ">"] },
         renameProvider: { prepareProvider: true },
         codeActionProvider: true,
@@ -294,6 +296,10 @@ export function startServer(): void {
   connection.onReferences((params) =>
     createReferencesHandler(symbolIndex)(params),
   );
+  connection.onDocumentHighlight((params) => {
+    const { plugins, pluginContext } = activePlugins();
+    return createDocumentHighlightHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+  });
   connection.onPrepareRename((params) => {
     const { plugins, pluginContext } = activePlugins();
     return createPrepareRenameHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);

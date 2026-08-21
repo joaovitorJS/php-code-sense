@@ -918,6 +918,49 @@ primeiro precisou de uma primitiva nova no core.
   documentado, mesmo espírito de `resolveConfig` só resolver 1 nível de
   aninhamento.
 
+### Fase 17 — Paridade com Intelephense (gaps identificados)
+
+Comparação contra a lista oficial de features do Intelephense
+(https://intelephense.com/docs#features, free + premium) mostrou 7 features
+sem equivalente hoje neste projeto. O que sobra além disso é território
+Laravel-specific, onde este projeto já vai além do Intelephense (que é PHP
+genérico, sem nenhum conhecimento de framework).
+
+- [x] **17.1** Document Highlight — destacar todas as referências ao símbolo
+      sob o cursor dentro do arquivo atual (`textDocument/documentHighlight`)
+- [ ] **17.2** Formatting — formatar o documento inteiro ou um range
+      selecionado (`textDocument/formatting`/`textDocument/rangeFormatting`)
+- [ ] **17.3** Code Folding — regiões dobráveis (classes, funções, blocos,
+      docblocks) via `textDocument/foldingRange`
+- [ ] **17.4** Go to Type Definition — navegar pro *tipo* de uma variável,
+      não pra declaração do próprio símbolo (`textDocument/typeDefinition`)
+- [ ] **17.5** Go to Declaration — navegar pra declaração inicial de um
+      símbolo (`textDocument/declaration`)
+- [ ] **17.6** Type Hierarchy — expor como feature LSP própria
+      (`textDocument/prepareTypeHierarchy` + supertypes/subtypes),
+      reaproveitando o `getAllMembers`/ancestor-walk que `hierarchy.ts` já
+      calcula internamente pra outros providers
+- [ ] **17.7** Inline Values / Embedded Languages — avaliar se cabem no
+      escopo do projeto antes de implementar: Inline Values depende de
+      Debug Adapter Protocol (fora do LSP puro que o server implementa
+      hoje), Embedded Languages precisaria de um language service
+      HTML/CSS/JS embutido pro contexto de arquivos Blade
+
+**Marco:** fecha a lista de features "PHP puro" que o Intelephense oferece
+(free + premium) e que ainda não têm equivalente aqui.
+
+**Achados (17.1):** `rename.ts` já resolvia exatamente a pergunta que um
+highlight precisa — "o que é isso sob o cursor, e quais outras ocorrências
+são a mesma coisa" (`resolveRenameHit`, cobrindo classlike/function/method
+com resolução completa de tipo do receptor + herança, e variable por nome +
+escopo da função envolvente). Em vez de duplicar esse dispatch, `rename.ts`
+passou a exportar `resolveRenameHit`/`RenameTarget`/`RenameHit` (só
+visibilidade, nenhuma mudança de lógica), e o novo `documentHighlight.ts`
+reaproveita isso, só restringindo a busca de ocorrências ao `FileIndex` do
+próprio arquivo em vez de `index.allFileIndexes()`. `DocumentHighlightKind.Write`
+é calculado comparando o range da ocorrência contra
+`AssignmentEntry.variableRange` — dado que já existia, sem inferência nova.
+
 ---
 
 ## 6. Divisão de trabalho sugerida
