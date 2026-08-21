@@ -165,6 +165,27 @@ export class SymbolIndex {
     return hits;
   }
 
+  /**
+   * Fase 16: every string-literal value passed as the *first* argument to a
+   * call whose short name is `functionName`, across the whole indexed
+   * workspace — e.g. `findCallArgumentValues("directive")` lists every
+   * `Blade::directive('name', ...)` registration's own `'name'`, wherever in
+   * the project it's registered. Framework-agnostic: works for any
+   * `X::method('literal', ...)` shape, not just Blade — a plugin decides
+   * which `functionName`s matter to it.
+   */
+  findCallArgumentValues(functionName: string): string[] {
+    const values: string[] = [];
+    for (const file of this.files.values()) {
+      for (const ref of file.references) {
+        if (ref.kind === "string-argument" && ref.callFunctionName === functionName && ref.callArgumentIndex === 0) {
+          values.push(ref.name);
+        }
+      }
+    }
+    return values;
+  }
+
   /** Fase 15: the first `chainedFirstArgumentValue` found among string-literal arguments equal to `value`, passed to a call whose short name is `functionName` — e.g. the URI (`"/posts/{id}"`) for `Route::get('/posts/{id}', ...)->name('posts.show')` given `("name", "posts.show")`. `undefined` if no such call is found, or it isn't itself chained onto another call with a string-literal first argument. */
   findChainedCallArgument(functionName: string, value: string): string | undefined {
     for (const file of this.files.values()) {

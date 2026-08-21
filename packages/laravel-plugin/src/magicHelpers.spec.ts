@@ -21,6 +21,7 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     findClosureCalls: () => [],
     listWorkspaceFiles: () => [],
     findChainedCallArgument: () => undefined,
+    findCallArgumentValues: () => [],
     ...overrides,
   };
 }
@@ -130,6 +131,38 @@ describe("resolveLaravelMagicString", () => {
   it("Fase 10.4: env(KEY) returns undefined when neither .env nor .env.example exist", () => {
     const context = stubContext({});
     expect(resolveLaravelMagicString({ functionName: "env", argumentIndex: 0, value: "APP_NAME" }, FROM, context)).toBeUndefined();
+  });
+
+  it("Fase 16: resolves asset('path') to public/path", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === "public/css/app.css" ? { uri: "file:///public/css/app.css", line: 0, character: 0 } : undefined),
+    });
+
+    const result = resolveLaravelMagicString({ functionName: "asset", argumentIndex: 0, value: "css/app.css" }, FROM, context);
+    expect(result?.uri).toBe("file:///public/css/app.css");
+  });
+
+  it("Fase 16: asset('path') returns undefined when the file doesn't exist under public/", () => {
+    const context = stubContext({});
+    expect(resolveLaravelMagicString({ functionName: "asset", argumentIndex: 0, value: "missing.css" }, FROM, context)).toBeUndefined();
+  });
+
+  it("Fase 16: resolves storage_path('path') to storage/path", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === "storage/app/file.txt" ? { uri: "file:///storage/app/file.txt", line: 0, character: 0 } : undefined),
+    });
+
+    const result = resolveLaravelMagicString({ functionName: "storage_path", argumentIndex: 0, value: "app/file.txt" }, FROM, context);
+    expect(result?.uri).toBe("file:///storage/app/file.txt");
+  });
+
+  it("Fase 16: resolves mix('path') the same way asset('path') does, ignoring mix-manifest.json versioning", () => {
+    const context = stubContext({
+      resolveWorkspaceFile: (path) => (path === "public/js/app.js" ? { uri: "file:///public/js/app.js", line: 0, character: 0 } : undefined),
+    });
+
+    const result = resolveLaravelMagicString({ functionName: "mix", argumentIndex: 0, value: "js/app.js" }, FROM, context);
+    expect(result?.uri).toBe("file:///public/js/app.js");
   });
 });
 

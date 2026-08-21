@@ -19,6 +19,7 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     findClosureCalls: () => [],
     listWorkspaceFiles: () => [],
     findChainedCallArgument: () => undefined,
+    findCallArgumentValues: () => [],
     ...overrides,
   };
 }

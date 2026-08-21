@@ -144,6 +144,17 @@ describe("SymbolIndex", () => {
     expect(index.findClosureCalls(["create", "table"], "comments")).toEqual([]);
   });
 
+  it("Fase 16: findCallArgumentValues lists every first-argument string literal for calls to a given short name, across the workspace", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument("file:///theme.php", "<?php\nBlade::directive('datetime', function ($e) {});\nBlade::directive('markdown', function ($e) {});\n"),
+    );
+    index.indexDocument(parseDocument("file:///view.php", "<?php\nBlade::directive('icon', function ($e) {});\n"));
+
+    expect(index.findCallArgumentValues("directive").sort()).toEqual(["datetime", "icon", "markdown"]);
+    expect(index.findCallArgumentValues("no-such-method")).toEqual([]);
+  });
+
   it("Fase 15: findChainedCallArgument finds the earlier chained call's first string argument", () => {
     const index = new SymbolIndex();
     index.indexDocument(

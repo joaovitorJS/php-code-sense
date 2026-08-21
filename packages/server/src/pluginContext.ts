@@ -152,5 +152,9 @@ export function createPluginContext(
     findChainedCallArgument(functionName: string, value: string): string | undefined {
       return symbolIndex.findChainedCallArgument(functionName, value);
     },
+
+    findCallArgumentValues(functionName: string): string[] {
+      return symbolIndex.findCallArgumentValues(functionName);
+    },
   };
 }

@@ -92,6 +92,17 @@ export interface PluginContext {
    * `undefined` if no such call is found, or it isn't chained this way.
    */
   findChainedCallArgument(functionName: string, value: string): string | undefined;
+  /**
+   * Fase 16: every string-literal value passed as the *first* argument to a
+   * call whose short name is `functionName`, across the whole indexed
+   * workspace — e.g. `findCallArgumentValues("directive")` lists every
+   * `Blade::directive('name', ...)` registration's own `'name'`, wherever in
+   * the project it's registered. Framework-agnostic: works for any
+   * `X::method('literal', ...)` shape (an unrelated method literally named
+   * `directive` would also match — accepted gap, same as elsewhere in this
+   * API the core doesn't know which calls are "real").
+   */
+  findCallArgumentValues(functionName: string): string[];
 }
 
 /** A string-literal call argument at the cursor (e.g. `route('posts.show')`) — `value` is the string itself, `functionName` the call's short name. */

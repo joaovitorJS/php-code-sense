@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { bladeDirectivePartial, bladeVariablePartial, componentClassNameFromTag, parseBladeComponentTags, parseBladeDirectives } from "./bladeParser";
+import {
+  bladeDirectivePartial,
+  bladeSectionNamePartial,
+  bladeVariablePartial,
+  componentClassNameFromTag,
+  parseBladeComponentTags,
+  parseBladeDirectives,
+  parseBladeSectionNames,
+} from "./bladeParser";
 
 describe("parseBladeDirectives", () => {
   it("captures @extends, @include, and @component with their string-literal argument", () => {
@@ -116,5 +124,42 @@ describe("Fase 10.6: componentClassNameFromTag", () => {
 
   it("combines dotted segments and per-segment dashes", () => {
     expect(componentClassNameFromTag("form-group.text-input")).toBe("FormGroup\\TextInput");
+  });
+});
+
+describe("Fase 16: parseBladeSectionNames", () => {
+  it("reads a @yield('name') declaration", () => {
+    expect(parseBladeSectionNames("@yield('content')")).toEqual(["content"]);
+  });
+
+  it("reads a @section('name') declaration/override, including with a default-value second argument", () => {
+    expect(parseBladeSectionNames("@section('sidebar', 'Default sidebar')")).toEqual(["sidebar"]);
+  });
+
+  it("reads both @section and @yield across several lines", () => {
+    const text = "@yield('title')\n<body>\n@section('content')\n@endsection\n</body>\n";
+    expect(parseBladeSectionNames(text)).toEqual(["title", "content"]);
+  });
+
+  it("returns nothing for text with neither directive", () => {
+    expect(parseBladeSectionNames("@extends('layouts.app')\n<h1>Hi</h1>\n")).toEqual([]);
+  });
+});
+
+describe("Fase 16: bladeSectionNamePartial", () => {
+  it("captures the partial typed inside an unclosed @section('...", () => {
+    expect(bladeSectionNamePartial("@section('cont")).toBe("cont");
+  });
+
+  it("captures the partial typed inside an unclosed @yield('...", () => {
+    expect(bladeSectionNamePartial("    @yield('")).toBe("");
+  });
+
+  it("returns undefined once the string is already closed", () => {
+    expect(bladeSectionNamePartial("@section('content')")).toBeUndefined();
+  });
+
+  it("returns undefined outside a @section/@yield call", () => {
+    expect(bladeSectionNamePartial("@extends('layouts.app")).toBeUndefined();
   });
 });

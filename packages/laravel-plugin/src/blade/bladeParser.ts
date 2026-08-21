@@ -72,6 +72,35 @@ export function bladeDirectivePartial(linePrefix: string): string | undefined {
   return match ? match[1] : undefined;
 }
 
+// Both `@section('name', ...)` (declares/overrides a section) and
+// `@yield('name', ...)` (declares a slot a child fills in) name the same
+// kind of "slot" — not distinguished here, only the first string-literal
+// argument's own value is kept.
+const SECTION_NAME_PATTERN = /@(?:section|yield)\s*\(\s*(['"])([^'"]+)\1/g;
+
+/** Every `@section('name', ...)`/`@yield('name', ...)` name in `text`, in source order (duplicates included — callers dedupe if needed). */
+export function parseBladeSectionNames(text: string): string[] {
+  const names: string[] = [];
+  for (const line of text.split("\n")) {
+    SECTION_NAME_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = SECTION_NAME_PATTERN.exec(line))) {
+      names.push(match[2]!);
+    }
+  }
+  return names;
+}
+
+/**
+ * Fase 16: the section-name partial being typed at `linePrefix`'s end
+ * inside an unclosed `@section('...`/`@yield('...` call (e.g.
+ * `"@section('cont"` → `"cont"`) — `undefined` outside either.
+ */
+export function bladeSectionNamePartial(linePrefix: string): string | undefined {
+  const match = /@(?:section|yield)\s*\(\s*['"]([^'"]*)$/.exec(linePrefix);
+  return match ? match[1] : undefined;
+}
+
 export interface BladeComponentTagReference {
   /** The dotted/dashed tag name as written, e.g. `"alert"` or `"forms.input"` for `<x-forms.input>`. */
   tagName: string;

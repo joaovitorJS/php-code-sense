@@ -16,6 +16,10 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     findEnclosingMethodName: () => undefined,
     getMethodReturnCall: () => undefined,
     getOwnMethodNames: () => [],
+    findClosureCalls: () => [],
+    listWorkspaceFiles: () => [],
+    findChainedCallArgument: () => undefined,
+    findCallArgumentValues: () => [],
     ...overrides,
   };
 }
@@ -147,6 +151,30 @@ describe("provideBladeCompletionItems", () => {
     expect(items).toContainEqual({ label: "@extends", kind: 14, insertText: "extends" });
   });
 
+  it("Fase 16: also suggests custom directives registered anywhere via Blade::directive()/Blade::if()", () => {
+    const context = stubContext({
+      getDocumentText: () => "@dat",
+      relativePathOf: () => "resources/views/welcome.blade.php",
+      findCallArgumentValues: (functionName) => (functionName === "directive" ? ["datetime"] : functionName === "if" ? ["disk"] : []),
+    });
+
+    // "@dat" — cursor right after "@dat"
+    const items = provideBladeCompletionItems("file:///resources/views/welcome.blade.php", { line: 0, character: 4 }, context);
+    expect(items).toContainEqual({ label: "@datetime", kind: 14, insertText: "datetime" });
+    expect(items.some((i) => i.label === "@disk")).toBe(false); // doesn't match the "dat" partial
+  });
+
+  it("Fase 16: doesn't duplicate a custom directive that happens to share a name with a native one", () => {
+    const context = stubContext({
+      getDocumentText: () => "@if",
+      relativePathOf: () => "resources/views/welcome.blade.php",
+      findCallArgumentValues: (functionName) => (functionName === "if" ? ["if"] : []),
+    });
+
+    const items = provideBladeCompletionItems("file:///resources/views/welcome.blade.php", { line: 0, character: 3 }, context);
+    expect(items.filter((i) => i.label === "@if")).toHaveLength(1);
+  });
+
   it("returns nothing for a non-.blade.php file", () => {
     const context = stubContext({ getDocumentText: () => WELCOME_BLADE });
     expect(provideBladeCompletionItems("file:///PostController.php", { line: 3, character: 13 }, context)).toEqual([]);
@@ -160,5 +188,79 @@ describe("provideBladeCompletionItems", () => {
     });
 
     expect(provideBladeCompletionItems("file:///some/other/place.blade.php", { line: 3, character: 13 }, context)).toEqual([]);
+  });
+
+  describe("Fase 16: @section/@yield name completion via the @extends chain", () => {
+    const LAYOUT_APP = "<html>\n@yield('title')\n@yield('content')\n";
+    const LAYOUT_BASE = "<html>\n@yield('meta')\n";
+
+    it("suggests a section name declared via @yield in the immediate parent layout", () => {
+      const text = "@extends('layouts.app')\n\n@section('cont";
+      const context = stubContext({
+        getDocumentText: (uri) => (uri === "file:///welcome.blade.php" ? text : uri === "file:///layouts/app.blade.php" ? LAYOUT_APP : undefined),
+        resolveWorkspaceFile: (path) =>
+          path === "resources/views/layouts/app.blade.php" ? { uri: "file:///layouts/app.blade.php", line: 0, character: 0 } : undefined,
+      });
+
+      // line 2: "@section('cont" (14 chars) — cursor right after "cont"
+      const items = provideBladeCompletionItems("file:///welcome.blade.php", { line: 2, character: 14 }, context);
+      expect(items).toEqual([{ label: "content", kind: 5, insertText: "content" }]);
+    });
+
+    it("walks more than one level up the @extends chain, merging section names from every ancestor", () => {
+      const text = "@extends('layouts.app')\n\n@section('";
+      const context = stubContext({
+        getDocumentText: (uri) => {
+          if (uri === "file:///welcome.blade.php") return text;
+          if (uri === "file:///layouts/app.blade.php") return "@extends('layouts.base')\n@yield('content')\n";
+          if (uri === "file:///layouts/base.blade.php") return LAYOUT_BASE;
+          return undefined;
+        },
+        resolveWorkspaceFile: (path) => {
+          if (path === "resources/views/layouts/app.blade.php") return { uri: "file:///layouts/app.blade.php", line: 0, character: 0 };
+          if (path === "resources/views/layouts/base.blade.php") return { uri: "file:///layouts/base.blade.php", line: 0, character: 0 };
+          return undefined;
+        },
+      });
+
+      // line 2: "@section('" (10 chars) — cursor right after the opening quote, no partial yet
+      const items = provideBladeCompletionItems("file:///welcome.blade.php", { line: 2, character: 10 }, context);
+      expect(items.map((i) => i.label).sort()).toEqual(["content", "meta"]);
+    });
+
+    it("filters by the partial already typed", () => {
+      const text = "@extends('layouts.app')\n@section('ti";
+      const context = stubContext({
+        getDocumentText: (uri) => (uri === "file:///welcome.blade.php" ? text : uri === "file:///layouts/app.blade.php" ? LAYOUT_APP : undefined),
+        resolveWorkspaceFile: (path) =>
+          path === "resources/views/layouts/app.blade.php" ? { uri: "file:///layouts/app.blade.php", line: 0, character: 0 } : undefined,
+      });
+
+      const items = provideBladeCompletionItems("file:///welcome.blade.php", { line: 1, character: 12 }, context);
+      expect(items.map((i) => i.label)).toEqual(["title"]);
+    });
+
+    it("also triggers inside @yield('...", () => {
+      const text = "@extends('layouts.app')\n@yield('ti";
+      const context = stubContext({
+        getDocumentText: (uri) => (uri === "file:///welcome.blade.php" ? text : uri === "file:///layouts/app.blade.php" ? LAYOUT_APP : undefined),
+        resolveWorkspaceFile: (path) =>
+          path === "resources/views/layouts/app.blade.php" ? { uri: "file:///layouts/app.blade.php", line: 0, character: 0 } : undefined,
+      });
+
+      const items = provideBladeCompletionItems("file:///welcome.blade.php", { line: 1, character: 10 }, context);
+      expect(items.map((i) => i.label)).toEqual(["title"]);
+    });
+
+    it("returns nothing when the view has no @extends at all", () => {
+      const context = stubContext({ getDocumentText: () => "@section('" });
+      expect(provideBladeCompletionItems("file:///standalone.blade.php", { line: 0, character: 10 }, context)).toEqual([]);
+    });
+
+    it("returns nothing when the extended layout can't be resolved", () => {
+      const text = "@extends('layouts.missing')\n@section('";
+      const context = stubContext({ getDocumentText: () => text, resolveWorkspaceFile: () => undefined });
+      expect(provideBladeCompletionItems("file:///welcome.blade.php", { line: 1, character: 10 }, context)).toEqual([]);
+    });
   });
 });

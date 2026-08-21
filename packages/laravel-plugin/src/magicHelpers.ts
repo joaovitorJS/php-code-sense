@@ -85,12 +85,34 @@ function resolveTranslation(value: string, context: PluginContext): Location | u
   return undefined;
 }
 
+/** `asset('css/app.css')` → `public/css/app.css`. */
+function resolveAsset(value: string, context: PluginContext): Location | undefined {
+  const found = context.resolveWorkspaceFile(`public/${value}`);
+  return found ? toLocation(found) : undefined;
+}
+
+/** `storage_path('app/file.txt')` → `storage/app/file.txt`. */
+function resolveStoragePath(value: string, context: PluginContext): Location | undefined {
+  const found = context.resolveWorkspaceFile(`storage/${value}`);
+  return found ? toLocation(found) : undefined;
+}
+
+// Fase 16: `mix('css/app.css')` normally resolves through `public/mix-manifest.json`
+// (which maps the request to a hashed, versioned filename) — ignored here,
+// approximating it as the same direct `public/` path `asset()` already
+// resolves (gap accepted, same "resolve the common case, not every layer of
+// indirection" spirit as `resolveConfig` only following one nested segment).
+const resolveMix = resolveAsset;
+
 const RESOLVERS: Record<string, (value: string, context: PluginContext) => Location | undefined> = {
   route: resolveRoute,
   view: resolveView,
   config: resolveConfig,
   env: resolveEnv,
   __: resolveTranslation,
+  asset: resolveAsset,
+  storage_path: resolveStoragePath,
+  mix: resolveMix,
 };
 
 /** Fase 5 (+ Fase 10.4's `env`): resolves Laravel's "magic string" helpers to wherever they point. */

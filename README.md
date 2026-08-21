@@ -878,15 +878,45 @@ manualmente.
 
 ### Fase 16 — Blade avançado
 
-- [ ] Diretivas customizadas — escanear `Blade::directive()`/`Blade::if()`
+- [x] Diretivas customizadas — escanear `Blade::directive()`/`Blade::if()`
       do próprio projeto, não só a lista fixa de diretivas nativas da Fase 10
-- [ ] Completion de nome de seção (`@section`/`@yield`) através da cadeia de
+- [x] Completion de nome de seção (`@section`/`@yield`) através da cadeia de
       `@extends`
-- [ ] `asset()`/`storage_path()`/`mix()` resolvendo pro arquivo real (mesmo
+- [x] `asset()`/`storage_path()`/`mix()` resolvendo pro arquivo real (mesmo
       padrão de `env()`/`view()`/`config()` já existente)
 
 **Marco:** Blade deixa de reconhecer só convenções nativas do framework e
 passa a entender extensões que o próprio projeto declarou.
+
+**Achados:** nenhum dos 3 itens exigiu reescrever nada existente, e só o
+primeiro precisou de uma primitiva nova no core.
+
+- **Diretivas customizadas foi o único item que tocou o core, e minimamente.**
+  `Blade::directive('datetime', function ($expr) {...})` já era capturado
+  desde sempre pelo `walk.ts` genérico (qualquer chamada tem seus argumentos
+  string indexados) — faltava só uma forma de *listar* todos os valores já
+  capturados pra um `functionName`, já que os métodos existentes
+  (`findCallArgumentReferences`, `findClosureCalls`) exigem informar o valor
+  de antemão. Novo `PluginContext.findCallArgumentValues(functionName)`,
+  simétrico aos já existentes — funciona pra qualquer `X::metodo('literal', ...)`,
+  não só Blade (gap aceito: um método não-Blade chamado literalmente
+  `directive` também apareceria; `Blade::if` não tem esse risco, já que `if`
+  não é um identificador chamável fora desse formato específico em PHP).
+- **Completion de seção via `@extends` não tocou o core.** Reaproveitou a
+  mesma receita de `resolveConfig` (`resolveWorkspaceFile` →
+  `getDocumentText`), só precisou de parsing novo no `bladeParser.ts`
+  (`@section`/`@yield` nunca tinham sido reconhecidos ali) e andar a cadeia
+  com um `visited: Set<uri>` — mesmo padrão de guarda de ciclo que
+  `hierarchy.ts`'s `getAllMembers` já usa, sem limite de profundidade
+  artificial (o Set já garante terminação sozinho).
+- **`asset()`/`storage_path()`/`mix()` também não tocaram o core** — a
+  captura de string mágica já era 100% genérica desde a Fase 5 (sem lista
+  fixa de nomes de função no indexador nem no despacho pro plugin). Só 3
+  resolvers novos em `magicHelpers.ts`, reaproveitando
+  `resolveWorkspaceFile`. `mix()` foi aproximado como idêntico a `asset()`
+  (ignora `mix-manifest.json` e o hash de versionamento) — gap aceito e
+  documentado, mesmo espírito de `resolveConfig` só resolver 1 nível de
+  aninhamento.
 
 ---
 

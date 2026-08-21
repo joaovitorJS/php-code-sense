@@ -242,4 +242,13 @@ describe("createPluginContext", () => {
 
     expect(context.findChainedCallArgument("name", "posts.show")).toBe("/posts/{id}");
   });
+
+  it("Fase 16, against the real fixture: findCallArgumentValues finds the custom Blade::directive('datetime', ...) registered in AppServiceProvider", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, loadComposerAutoload(FIXTURE_ROOT)));
+
+    expect(context.findCallArgumentValues("directive")).toContain("datetime");
+    expect(context.findCallArgumentValues("no-such-method")).toEqual([]);
+  });
 });
