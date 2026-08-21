@@ -233,3 +233,54 @@ describe("createPrepareRenameHandler / createRenameHandler", () => {
     expect(edit?.changes?.[uri]).toHaveLength(2);
   });
 });
+
+describe("createRenameHandler — Fase 13: rename-with-file-move", () => {
+  it("without the client capability, stays text-only (changes, not documentChanges) — same as before Fase 13", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///Post.php";
+    index.indexDocument(parseDocument(uri, "<?php\nclass Post {}\n"));
+
+    const edit = createRenameHandler(index, undefined, [], undefined, false)({ textDocument: { uri }, position: { line: 1, character: 6 }, newName: "Article" });
+    expect(edit?.changes).toBeDefined();
+    expect(edit?.documentChanges).toBeUndefined();
+  });
+
+  it("with the client capability, renaming a class moves its file to match, alongside the text edits", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///app/Models/Post.php";
+    index.indexDocument(parseDocument(uri, "<?php\nnamespace App\\Models;\nclass Post {}\n"));
+
+    const edit = createRenameHandler(index, undefined, [], undefined, true)({ textDocument: { uri }, position: { line: 2, character: 6 }, newName: "Article" });
+    expect(edit?.changes).toBeUndefined();
+    const renameOp = edit?.documentChanges?.find((change): change is { kind: "rename"; oldUri: string; newUri: string } => "kind" in change && change.kind === "rename");
+    expect(renameOp?.oldUri).toBe(uri);
+    expect(renameOp?.newUri).toBe("file:///app/Models/Article.php");
+
+    const textEdit = edit?.documentChanges?.find((change): change is { textDocument: { uri: string }; edits: unknown[] } => "textDocument" in change);
+    expect(textEdit?.textDocument.uri).toBe(uri);
+  });
+
+  it("with the client capability, a method rename is still text-only — no file is moved", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///Post.php";
+    index.indexDocument(parseDocument(uri, "<?php\nclass Post {\n  public function save() {}\n}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    // line 2 (0-based): "  public function save() {}" — cursor on "save"
+    const edit = createRenameHandler(index, crossFileIndex, [], undefined, true)({ textDocument: { uri }, position: { line: 2, character: 20 }, newName: "persist" });
+    expect(edit?.documentChanges).toBeUndefined();
+    expect(edit?.changes).toBeDefined();
+  });
+
+  it("against the real fixture: renaming Post with the capability produces a RenameFile to Article.php in the same directory", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+
+    const modelUri = pathToFileURL(`${FIXTURE_ROOT}/app/Models/Post.php`).href;
+    const edit = createRenameHandler(index, undefined, [], undefined, true)({ textDocument: { uri: modelUri }, position: { line: 12, character: 8 }, newName: "Article" });
+
+    const renameOp = edit?.documentChanges?.find((change): change is { kind: "rename"; oldUri: string; newUri: string } => "kind" in change && change.kind === "rename");
+    expect(renameOp?.oldUri).toBe(modelUri);
+    expect(renameOp?.newUri).toBe(pathToFileURL(`${FIXTURE_ROOT}/app/Models/Article.php`).href);
+  });
+});

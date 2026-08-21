@@ -1,5 +1,7 @@
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
-import type { Position, PrepareRenameParams, Range, RenameParams, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
+import { RenameFile, TextDocumentEdit, type Position, type PrepareRenameParams, type Range, type RenameParams, type TextEdit, type WorkspaceEdit } from "vscode-languageserver/node";
 import { classNameOf, findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import { fqnOf } from "../indexer/nameResolution";
 import { isPositionInRange, type FileIndex, type SymbolIndex } from "../indexer/symbolIndex";
@@ -140,6 +142,7 @@ export function createRenameHandler(
   crossFileIndex?: CrossFileIndex,
   plugins: readonly FrameworkPlugin[] = [],
   pluginContext?: PluginContext,
+  supportsRenameFile = false,
 ) {
   return (params: RenameParams): WorkspaceEdit | undefined => {
     const hit = resolveRenameHit(index, crossFileIndex, params.textDocument.uri, params.position, plugins, pluginContext);
@@ -163,19 +166,40 @@ export function createRenameHandler(
         }
       }
 
+      let declarationUri: string | undefined;
       if (target.kind === "classlike") {
-        const declarationUri = findIndexedDeclarationUri(index, target.fqn);
+        declarationUri = findIndexedDeclarationUri(index, target.fqn);
         const className = declarationUri ? classNameOf(target.fqn) : undefined;
         // Tried across every classlike kind, not just "class" — `target.fqn` could
         // just as well name an interface/trait/enum.
         const declaration =
           declarationUri && className
-            ? CLASSLIKE_KINDS.map((kind) => index.findDeclaration(declarationUri, className, kind)).find(Boolean)
+            ? CLASSLIKE_KINDS.map((kind) => index.findDeclaration(declarationUri!, className, kind)).find(Boolean)
             : undefined;
         if (declarationUri && declaration) addEdit(declarationUri, declaration.nameRange);
       } else {
         const found = findSymbolByFqn(index, target.fqn);
         if (found) addEdit(found.uri, found.symbol.nameRange);
+      }
+
+      // Fase 13: a class/interface/trait/enum rename also moves its own file
+      // to match — PSR-4 only maps a class's *namespace* to a directory,
+      // never its short name to anything beyond "the file happens to be
+      // called that", so the new path is always just the same directory with
+      // the new short name; no PSR-4/autoload lookup needed (that machinery
+      // only finds files that already exist, useless for predicting a new
+      // one anyway). Method/function renames never touch a file. Only
+      // attempted when the client declared it accepts a `RenameFile`
+      // resource operation (`supportsRenameFile`, read once in `onInitialize`)
+      // — otherwise this stays exactly the text-only rename from before.
+      if (target.kind === "classlike" && supportsRenameFile && declarationUri) {
+        const newUri = pathToFileURL(join(dirname(fileURLToPath(declarationUri)), `${params.newName}.php`)).href;
+        return {
+          documentChanges: [
+            ...Object.entries(changes).map(([uri, edits]) => TextDocumentEdit.create({ uri, version: null }, edits)),
+            RenameFile.create(declarationUri, newUri),
+          ],
+        };
       }
 
       return { changes };

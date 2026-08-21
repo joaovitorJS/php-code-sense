@@ -5,7 +5,7 @@ import { SymbolIndex } from "../indexer/symbolIndex";
 import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
-import { computeDiagnostics, referenceDiagnostics, syntaxDiagnostics } from "./diagnostics";
+import { abstractMethodDiagnostics, CLASS_NOT_FOUND_CODE, computeDiagnostics, MISSING_ABSTRACT_METHODS_CODE, referenceDiagnostics, syntaxDiagnostics } from "./diagnostics";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -41,6 +41,14 @@ describe("referenceDiagnostics", () => {
     const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);
 
     expect(diagnostics.some((d) => d.message.includes("DoesNotExist"))).toBe(true);
+  });
+
+  it("Fase 13: a class-not-found diagnostic carries code+data for the Auto-import quick fix", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\nnew DoesNotExist();\n");
+    const [diagnostic] = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);
+
+    expect(diagnostic?.code).toBe(CLASS_NOT_FOUND_CODE);
+    expect(diagnostic?.data).toEqual({ shortName: "DoesNotExist" });
   });
 
   it("doesn't flag a class that IS declared, same-file or cross-file", () => {
@@ -170,6 +178,56 @@ describe("referenceDiagnostics", () => {
     const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(uri)!);
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]?.message).toContain("totallyMissing");
+  });
+});
+
+describe("abstractMethodDiagnostics (Fase 13)", () => {
+  it("flags a concrete class that doesn't implement an interface method", () => {
+    const { index, crossFileIndex } = buildIndex(
+      "<?php\ninterface Shape {\n  public function area(): float;\n}\nclass Circle implements Shape {\n}\n",
+    );
+    const diagnostics = abstractMethodDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.code).toBe(MISSING_ABSTRACT_METHODS_CODE);
+    expect(diagnostics[0]?.data).toEqual({ classFqn: "Circle", methodNames: ["area"] });
+    expect(diagnostics[0]?.message).toContain("area");
+  });
+
+  it("flags a concrete class that doesn't override an abstract class's abstract method", () => {
+    const { index, crossFileIndex } = buildIndex(
+      "<?php\nabstract class Base {\n  abstract public function run(): void;\n}\nclass Impl extends Base {\n}\n",
+    );
+    const diagnostics = abstractMethodDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);
+    expect(diagnostics[0]?.data).toEqual({ classFqn: "Impl", methodNames: ["run"] });
+  });
+
+  it("doesn't flag a class that implements every abstract/interface method", () => {
+    const { index, crossFileIndex } = buildIndex(
+      "<?php\ninterface Shape {\n  public function area(): float;\n}\nclass Circle implements Shape {\n  public function area(): float { return 1.0; }\n}\n",
+    );
+    expect(abstractMethodDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
+  });
+
+  it("doesn't flag an abstract class itself, even with unimplemented abstract methods", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\ninterface Shape {\n  public function area(): float;\n}\nabstract class BaseShape implements Shape {\n}\n");
+    expect(abstractMethodDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
+  });
+
+  it("doesn't flag a method satisfied via a used trait", () => {
+    const { index, crossFileIndex } = buildIndex(
+      "<?php\ninterface Shape {\n  public function area(): float;\n}\ntrait HasArea {\n  public function area(): float { return 1.0; }\n}\nclass Circle implements Shape {\n  use HasArea;\n}\n",
+    );
+    expect(abstractMethodDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
+  });
+
+  it("against the real fixture: PostRepository already implements BaseRepository::all(), no diagnostic", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, loadComposerAutoload(FIXTURE_ROOT));
+    const uri = pathToFileURL(`${FIXTURE_ROOT}/app/Support/PostRepository.php`).href;
+
+    expect(abstractMethodDiagnostics(index, crossFileIndex, index.getFileIndex(uri)!)).toEqual([]);
   });
 });
 

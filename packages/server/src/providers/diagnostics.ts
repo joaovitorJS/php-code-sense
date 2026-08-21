@@ -1,6 +1,6 @@
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import { DiagnosticSeverity, type Diagnostic, type Range } from "vscode-languageserver/node";
-import { findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
+import { fqnOf, findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
 import { getAllMembers } from "../types/hierarchy";
 import { receiverClassFqn } from "../types/propagation";
@@ -14,6 +14,21 @@ export const MISSING_METHOD_CODE = "missing-method";
 export interface MissingMethodData {
   fqn: string;
   methodName: string;
+}
+
+/** Fase 13 — `Diagnostic.code` for a class-not-found diagnostic, what the "Auto-import" quick fix keys off of. */
+export const CLASS_NOT_FOUND_CODE = "class-not-found";
+
+export interface ClassNotFoundData {
+  shortName: string;
+}
+
+/** Fase 13 — `Diagnostic.code` for a concrete class missing inherited abstract/interface method(s), what the "Implement abstract methods" quick fix keys off of. */
+export const MISSING_ABSTRACT_METHODS_CODE = "missing-abstract-methods";
+
+export interface MissingAbstractMethodsData {
+  classFqn: string;
+  methodNames: string[];
 }
 
 // PHP's own scalar/pseudo-type keywords — `visitName` (walk.ts) captures every
@@ -145,11 +160,14 @@ export function referenceDiagnostics(
       // would be a false positive.
       !functionExists(symbolIndex, fileIndex, reference.name, reference.containerClassName)
     ) {
+      const classNotFoundData: ClassNotFoundData = { shortName: reference.name };
       diagnostics.push({
         severity: DiagnosticSeverity.Warning,
         range: reference.range,
         message: `Classe "${reference.name}" não encontrada.`,
         source: SOURCE,
+        code: CLASS_NOT_FOUND_CODE,
+        data: classNotFoundData,
       });
       continue;
     }
@@ -197,6 +215,52 @@ export function referenceDiagnostics(
   return diagnostics;
 }
 
+/** Whether `declaringFqn` names an interface — an interface method carries no `isAbstract` flag of its own (PHP never writes the `abstract` keyword on one), so this is the other half of "must be implemented". */
+function isInterface(symbolIndex: SymbolIndex, declaringFqn: string): boolean {
+  return findSymbolByFqn(symbolIndex, declaringFqn)?.symbol.kind === "interface";
+}
+
+/**
+ * Fase 13: a concrete class (never an abstract one — those are allowed to
+ * leave inherited abstract/interface methods unimplemented) that doesn't
+ * redeclare every abstract method its ancestors/interfaces require.
+ * `getAllMembers` (Fase 3.9) already does the hard part: a class-own
+ * (or trait-contributed — traits are visited before ancestors in the same
+ * walk) declaration of a name always wins over an ancestor's, so whatever
+ * `kind: "method"` entry survives with an abstract/interface origin is
+ * exactly a method genuinely missing a concrete implementation.
+ */
+export function abstractMethodDiagnostics(symbolIndex: SymbolIndex, crossFileIndex: CrossFileIndex | undefined, fileIndex: FileIndex): Diagnostic[] {
+  if (!crossFileIndex) return [];
+
+  const diagnostics: Diagnostic[] = [];
+
+  for (const classSymbol of fileIndex.symbols) {
+    if (classSymbol.kind !== "class" || classSymbol.containerName || classSymbol.modifiers?.isAbstract) continue;
+
+    const classFqn = fqnOf(classSymbol.namespace ?? fileIndex.namespace, classSymbol.name);
+    const missing = getAllMembers(symbolIndex, crossFileIndex, classFqn)
+      .filter(
+        (member) =>
+          member.symbol.kind === "method" && (member.symbol.modifiers?.isAbstract || isInterface(symbolIndex, member.declaringFqn)),
+      )
+      .map((member) => member.symbol.name);
+    if (missing.length === 0) continue;
+
+    const data: MissingAbstractMethodsData = { classFqn, methodNames: missing };
+    diagnostics.push({
+      severity: DiagnosticSeverity.Error,
+      range: classSymbol.nameRange,
+      message: `Classe "${classSymbol.name}" não implementa: ${missing.join(", ")}.`,
+      source: SOURCE,
+      code: MISSING_ABSTRACT_METHODS_CODE,
+      data,
+    });
+  }
+
+  return diagnostics;
+}
+
 /** Both diagnostic passes together — what the server actually publishes per document. */
 export function computeDiagnostics(
   symbolIndex: SymbolIndex,
@@ -205,5 +269,9 @@ export function computeDiagnostics(
   plugins: readonly FrameworkPlugin[] = [],
   pluginContext?: PluginContext,
 ): Diagnostic[] {
-  return [...syntaxDiagnostics(fileIndex), ...referenceDiagnostics(symbolIndex, crossFileIndex, fileIndex, plugins, pluginContext)];
+  return [
+    ...syntaxDiagnostics(fileIndex),
+    ...referenceDiagnostics(symbolIndex, crossFileIndex, fileIndex, plugins, pluginContext),
+    ...abstractMethodDiagnostics(symbolIndex, crossFileIndex, fileIndex),
+  ];
 }

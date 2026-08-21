@@ -65,6 +65,11 @@ export function startServer(): void {
   let telemetry = createTelemetry(connection, false);
   let cache = new Map<string, CacheEntry>();
   let cacheFilePath: string | undefined;
+  // Fase 13: whether the client can accept a `RenameFile` resource operation
+  // inside a `WorkspaceEdit` (LSP 3.13+, opt-in — `documentChanges` and
+  // `resourceOperations` are both client-declared, never assumed). Without
+  // this, a class rename stays text-only, same as before Fase 13.
+  let supportsRenameFile = false;
 
   // Fase 8: drops any cache entry for a URI `symbolIndex` no longer knows
   // about (deleted from the workspace since it was last cached) before
@@ -84,6 +89,9 @@ export function startServer(): void {
 
     config = parseInitializationOptions(params.initializationOptions);
     telemetry = createTelemetry(connection, config.telemetryEnabled);
+
+    const workspaceEdit = params.capabilities.workspace?.workspaceEdit;
+    supportsRenameFile = Boolean(workspaceEdit?.documentChanges && workspaceEdit.resourceOperations?.includes("rename"));
 
     return {
       capabilities: {
@@ -292,10 +300,10 @@ export function startServer(): void {
   });
   connection.onRenameRequest((params) => {
     const { plugins, pluginContext } = activePlugins();
-    return createRenameHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
+    return createRenameHandler(symbolIndex, crossFileIndex, plugins, pluginContext, supportsRenameFile)(params);
   });
   connection.onCodeAction((params) =>
-    createCodeActionHandler(symbolIndex)(params),
+    createCodeActionHandler(symbolIndex, crossFileIndex, getDocumentText)(params),
   );
   connection.onCompletion((params) => {
     const { plugins, pluginContext } = activePlugins();

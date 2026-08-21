@@ -733,16 +733,34 @@ clique nos Code Lens é só informativo (sem `executeCommand` novo).
 
 ### Fase 13 — Refatoração e code actions avançadas
 
-- [ ] Auto-import — code action que gera `use Foo\Bar;` ao referenciar uma
+- [x] Auto-import — code action que gera `use Foo\Bar;` ao referenciar uma
       classe não importada
-- [ ] Rename de classe move/renomeia o arquivo pra bater com PSR-4 (hoje o
+- [x] Rename de classe move/renomeia o arquivo pra bater com PSR-4 (hoje o
       rename da Fase 9 só atualiza referências, nunca move arquivo)
-- [ ] Generate PHPDoc — code action que gera o boilerplate de docblock
-- [ ] Implement abstract methods — code action que gera os stubs dos
+- [x] Generate PHPDoc — code action que gera o boilerplate de docblock
+- [x] Implement abstract methods — code action que gera os stubs dos
       métodos abstratos faltantes
 
 **Marco:** menos digitação manual pro dia a dia — importar, documentar e
 implementar interfaces vira um comando, não trabalho manual.
+
+**Achados que mudaram o desenho:** toda code action já existente era
+disparada por diagnóstico (`code`+`data` tipado, nunca por posição pura) —
+Auto-import e Implement-abstract-methods seguiram o mesmo padrão (o
+diagnóstico de "classe não encontrada" só ganhou `code`+`data` novos; o de
+método abstrato faltante é novo, reaproveitando `getAllMembers`, Fase 3.9,
+sem nenhuma lógica de grafo adicional — quando uma classe concreta não
+implementa/sobrescreve um método herdado, a versão que sobra no resultado já
+é a do ancestral). **Generate PHPDoc não tem diagnóstico possível** (falta
+de docblock não é erro) — é a primeira code action do projeto baseada só em
+posição/seleção. O achado que mais mudou o desenho original foi o de
+"rename move de arquivo": não precisa de PSR-4 de verdade — um rename (F2)
+só troca o nome curto, nunca o namespace, então o novo caminho é sempre
+"mesmo diretório, `NovoNome.php`", sem nenhuma consulta ao autoload.
+`WorkspaceEdit.documentChanges`+`RenameFile` (mover arquivo de verdade, não
+só editar texto) é opt-in do cliente — `onInitialize` passou a guardar
+`workspace.workspaceEdit.documentChanges`/`resourceOperations` recebidos do
+cliente; sem essa capability, o rename continua só-texto como antes.
 
 ### Fase 14 — Type engine avançado
 
