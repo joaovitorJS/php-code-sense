@@ -3,12 +3,18 @@ export interface InitializationOptions {
   cacheEnabled?: boolean;
   cacheDir?: string;
   telemetryEnabled?: boolean;
+  /** Fase 17.2 — opt-in: the first feature that runs an external binary (Pint/PHP-CS-Fixer), so it defaults off same as the cache does. */
+  formattingEnabled?: boolean;
+  /** Fase 17.2 — explicit override for a non-standard `vendor/bin/` layout; auto-detection (Pint, then PHP-CS-Fixer) is tried first when unset. */
+  formatterPath?: string;
 }
 
 export interface ResolvedConfig {
   cacheEnabled: boolean;
   cacheDir?: string;
   telemetryEnabled: boolean;
+  formattingEnabled: boolean;
+  formatterPath?: string;
 }
 
 /** Normalizes `params.initializationOptions` into safe defaults — a missing, malformed, or wrong-typed payload never breaks server boot, it just falls back to everything off. */
@@ -19,5 +25,7 @@ export function parseInitializationOptions(raw: unknown): ResolvedConfig {
     cacheEnabled: options.cacheEnabled === true,
     cacheDir: typeof options.cacheDir === "string" ? options.cacheDir : undefined,
     telemetryEnabled: options.telemetryEnabled === true,
+    formattingEnabled: options.formattingEnabled === true,
+    formatterPath: typeof options.formatterPath === "string" ? options.formatterPath : undefined,
   };
 }

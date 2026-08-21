@@ -928,8 +928,8 @@ genérico, sem nenhum conhecimento de framework).
 
 - [x] **17.1** Document Highlight — destacar todas as referências ao símbolo
       sob o cursor dentro do arquivo atual (`textDocument/documentHighlight`)
-- [ ] **17.2** Formatting — formatar o documento inteiro ou um range
-      selecionado (`textDocument/formatting`/`textDocument/rangeFormatting`)
+- [x] **17.2** Formatting — formatar o documento inteiro (`textDocument/formatting`;
+      `rangeFormatting` ficou de fora, ver achados abaixo)
 - [ ] **17.3** Code Folding — regiões dobráveis (classes, funções, blocos,
       docblocks) via `textDocument/foldingRange`
 - [ ] **17.4** Go to Type Definition — navegar pro *tipo* de uma variável,
@@ -960,6 +960,32 @@ reaproveita isso, só restringindo a busca de ocorrências ao `FileIndex` do
 próprio arquivo em vez de `index.allFileIndexes()`. `DocumentHighlightKind.Write`
 é calculado comparando o range da ocorrência contra
 `AssignmentEntry.variableRange` — dado que já existia, sem inferência nova.
+
+**Achados (17.2):** decisão explícita (perguntada ao usuário, não assumida)
+entre reimplementar um formatter PHP do zero, escrever um formatter mínimo
+embutido, ou delegar pro Pint/PHP-CS-Fixer já instalado no projeto — optou-se
+por **delegar**, mesmo espírito de reusar `php-parser`/stubs em vez de
+reinventar. Primeira feature do projeto a executar um processo externo
+(nenhum precedente de `child_process` existia antes). Nenhum dos dois
+binários suporta stdin/stdout — só formatam em disco — então o desenho
+escreve o buffer atual (via `getDocumentText`, que já prioriza um buffer
+aberto sobre o disco) num arquivo temporário **irmão** do arquivo real
+(mesmo diretório, pra `pint.json`/`.php-cs-fixer.php` serem descobertos do
+mesmo jeito que aconteceria rodando no arquivo de verdade), roda o binário,
+lê o resultado, apaga o temporário, e devolve um único `TextEdit`
+substituindo o documento inteiro — mais simples e robusto que computar um
+diff real, sem nova dependência de diffing. PHP-CS-Fixer precisa do
+subcomando `fix` (Pint não) — o detector guarda essa diferença por
+ferramenta. `textDocument/rangeFormatting` ficou de fora e não é anunciado
+como capability: uma ferramenta externa reformata o arquivo inteiro, não uma
+seleção, e fingir suporte recortando o resultado exigiria um diff de verdade
+pra ficar correto nas bordas — gap aceito, mesmo espírito conservador de
+`rename.ts` recusar o que não consegue resolver com segurança. Detecção
+limitada a Pint + PHP-CS-Fixer (não `phpcbf`, outra família de ferramenta,
+bem menos comum em projetos Laravel). Testado com um `vendor/bin/pint` FAKE
+na fixture (um script Node determinístico, não o Pint de verdade) — prova o
+pipeline completo (detecção → spawn → arquivo temporário → leitura → diff)
+sem exigir PHP/Composer instalados pra rodar a suíte de testes.
 
 ---
 

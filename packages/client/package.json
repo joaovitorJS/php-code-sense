@@ -31,6 +31,16 @@
           "type": "boolean",
           "default": false,
           "description": "Loga tempos de indexação no Output do language server, para diagnosticar lentidão em projetos grandes (requer 'PHP Code Sense: Restart Language Server' para aplicar)."
+        },
+        "phpCodeSense.formatting.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Formata documentos PHP delegando pro Pint ou PHP-CS-Fixer já instalado no projeto (vendor/bin/), sem substituir nenhum dos dois — apenas expõe o que já roda via 'Format Document' (requer 'PHP Code Sense: Restart Language Server' para aplicar)."
+        },
+        "phpCodeSense.formatting.binaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Caminho explícito pro binário formatador (Pint ou PHP-CS-Fixer), para projetos com vendor-dir não padrão. Deixe em branco para detectar automaticamente vendor/bin/pint e vendor/bin/php-cs-fixer (requer 'PHP Code Sense: Restart Language Server' para aplicar)."
         }
       }
     }

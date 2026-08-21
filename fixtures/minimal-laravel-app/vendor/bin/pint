@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// Fase 17.2 test fixture — NOT real Laravel Pint. A tiny, deterministic stand-in
+// (doubles 2-space indentation to 4-space) that lets formatting.spec.ts exercise
+// the real detect -> spawn -> temp-file -> read-back pipeline without requiring
+// PHP/Composer/the real Pint binary to be installed wherever the test suite runs.
+const fs = require("node:fs");
+
+const filePath = process.argv[2];
+const text = fs.readFileSync(filePath, "utf8");
+const fixed = text.replace(/^(  )+/gm, (match) => "    ".repeat(match.length / 2));
+fs.writeFileSync(filePath, fixed);
+process.exit(0);

@@ -18,6 +18,8 @@ interface InitializationOptions {
   cacheEnabled?: boolean;
   cacheDir?: string;
   telemetryEnabled?: boolean;
+  formattingEnabled?: boolean;
+  formatterPath?: string;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -40,6 +42,8 @@ export function activate(context: vscode.ExtensionContext): void {
     // setting is on (nowhere sensible to put a per-workspace file otherwise).
     cacheDir: context.storageUri?.fsPath,
     telemetryEnabled: settings.get<boolean>("telemetry.enabled", false),
+    formattingEnabled: settings.get<boolean>("formatting.enabled", false),
+    formatterPath: settings.get<string>("formatting.binaryPath", "") || undefined,
   };
 
   const clientOptions: LanguageClientOptions = {

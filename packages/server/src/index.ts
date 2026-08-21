@@ -34,6 +34,7 @@ import { createCodeLensHandler } from "./providers/codeLens";
 import { createDocumentLinkHandler } from "./providers/documentLink";
 import { createImplementationHandler } from "./providers/implementation";
 import { createDocumentHighlightHandler } from "./providers/documentHighlight";
+import { createFormattingHandler } from "./providers/formatting";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
@@ -112,6 +113,7 @@ export function startServer(): void {
         codeLensProvider: {},
         documentLinkProvider: {},
         implementationProvider: true,
+        documentFormattingProvider: config.formattingEnabled,
       },
     };
   });
@@ -300,6 +302,9 @@ export function startServer(): void {
     const { plugins, pluginContext } = activePlugins();
     return createDocumentHighlightHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
   });
+  connection.onDocumentFormatting((params) =>
+    createFormattingHandler(getDocumentText, crossFileIndex?.getRootPath(), config)(params),
+  );
   connection.onPrepareRename((params) => {
     const { plugins, pluginContext } = activePlugins();
     return createPrepareRenameHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
