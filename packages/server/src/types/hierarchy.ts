@@ -99,6 +99,16 @@ export function getAllMembers(symbolIndex: SymbolIndex, crossFileIndex: CrossFil
     for (const ancestorName of ancestorNames) {
       visit(resolveAncestorFqn(targetFile, containerSymbol, ancestorName));
     }
+
+    // Fase 15: `@mixin Foo` — a generic PHPStorm/phpDocumentor docblock
+    // convention (not Laravel-specific — it just happens to be how a
+    // Facade's own real class often documents what it forwards to), read
+    // the same way any other ancestor is: own+inherited members of `Foo`
+    // recursively, same "nearest wins" precedence (this class's own
+    // members, visited above, already took every name they had).
+    for (const mixinName of containerSymbol.docBlock?.mixins ?? []) {
+      visit(resolveAncestorFqn(targetFile, containerSymbol, mixinName));
+    }
   }
 
   visit(fqn.replace(/^\\/, ""));

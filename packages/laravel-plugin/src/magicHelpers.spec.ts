@@ -1,6 +1,6 @@
 import type { PluginContext, SymbolLocation } from "@php-code-sense/shared";
 import { describe, expect, it } from "vitest";
-import { provideEnvCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
+import { provideEnvCompletionItems, provideRouteParameterCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
 
 const FROM: SymbolLocation = { uri: "file:///caller.php", line: 0, character: 0 };
 
@@ -18,6 +18,9 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     findEnclosingMethodName: () => undefined,
     getMethodReturnCall: () => undefined,
     getOwnMethodNames: () => [],
+    findClosureCalls: () => [],
+    listWorkspaceFiles: () => [],
+    findChainedCallArgument: () => undefined,
     ...overrides,
   };
 }
@@ -167,5 +170,61 @@ describe("provideEnvCompletionItems", () => {
     });
 
     expect(provideEnvCompletionItems("file:///a.php", { line: 0, character: 7 }, context)).toEqual([]);
+  });
+});
+
+describe("provideRouteParameterCompletionItems (Fase 15)", () => {
+  const LINE = "route('posts.show', [";
+
+  it("offers every {param} from the route's own URI right after the opening bracket", () => {
+    const context = stubContext({
+      getDocumentText: () => LINE,
+      findChainedCallArgument: (functionName, value) => (functionName === "name" && value === "posts.show" ? "/posts/{id}" : undefined),
+    });
+
+    const items = provideRouteParameterCompletionItems("file:///a.php", { line: 0, character: LINE.length }, context);
+    expect(items).toEqual([{ label: "id", kind: 21, insertText: "id" }]);
+  });
+
+  it("supports multiple params, including the optional-parameter `?` marker", () => {
+    const context = stubContext({
+      getDocumentText: () => LINE,
+      findChainedCallArgument: () => "/posts/{postId}/comments/{commentId?}",
+    });
+
+    const items = provideRouteParameterCompletionItems("file:///a.php", { line: 0, character: LINE.length }, context);
+    expect(items.map((i) => i.label)).toEqual(["postId", "commentId"]);
+  });
+
+  it("matches only params starting with a partial key already typed inside the array", () => {
+    const line = "route('posts.show', ['po";
+    const context = stubContext({
+      getDocumentText: () => line,
+      findChainedCallArgument: () => "/posts/{postId}/comments/{commentId}",
+    });
+
+    const items = provideRouteParameterCompletionItems("file:///a.php", { line: 0, character: line.length }, context);
+    expect(items.map((i) => i.label)).toEqual(["postId"]);
+  });
+
+  it("skips a param already provided as a completed key => value pair", () => {
+    const line = "route('posts.show', ['postId' => $id, 'com";
+    const context = stubContext({
+      getDocumentText: () => line,
+      findChainedCallArgument: () => "/posts/{postId}/comments/{commentId}",
+    });
+
+    const items = provideRouteParameterCompletionItems("file:///a.php", { line: 0, character: line.length }, context);
+    expect(items.map((i) => i.label)).toEqual(["commentId"]);
+  });
+
+  it("returns nothing when the cursor isn't inside a route(...) array argument", () => {
+    const context = stubContext({ getDocumentText: () => "view('welcome', [" });
+    expect(provideRouteParameterCompletionItems("file:///a.php", { line: 0, character: 18 }, context)).toEqual([]);
+  });
+
+  it("returns nothing when the route name isn't registered anywhere", () => {
+    const context = stubContext({ getDocumentText: () => LINE, findChainedCallArgument: () => undefined });
+    expect(provideRouteParameterCompletionItems("file:///a.php", { line: 0, character: LINE.length }, context)).toEqual([]);
   });
 });

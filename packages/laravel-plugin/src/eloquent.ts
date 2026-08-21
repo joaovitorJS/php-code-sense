@@ -157,10 +157,92 @@ export function isEloquentCollectionElementAccessor(methodName: string): boolean
   return COLLECTION_ELEMENT_ACCESSOR_METHOD_NAMES.has(methodName);
 }
 
+/** `App\Models\Post` → `"Post"`. */
+function classNameOf(fqn: string): string {
+  const lastSeparator = fqn.lastIndexOf("\\");
+  return lastSeparator === -1 ? fqn : fqn.slice(lastSeparator + 1);
+}
+
+/** `PostComment` → `"post_comment"`. Doesn't handle acronyms (`HTTPClient` → `h_t_t_p_client`) — not a real concern for model class names. */
+function toSnakeCase(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+}
+
+// Just the common English pluralization rules Laravel's own convention relies
+// on — no irregular plurals (`person` → `people`), same gap Eloquent itself
+// only closes via an explicit `protected $table` override.
+function pluralize(word: string): string {
+  if (/[^aeiou]y$/i.test(word)) return `${word.slice(0, -1)}ies`;
+  if (/(s|x|z|ch|sh)$/i.test(word)) return `${word}es`;
+  return `${word}s`;
+}
+
+const MIGRATIONS_DIRECTORY = "database/migrations";
+
+// Laravel's own column-definition method names (`Blueprint::string()`, etc.)
+// mapped to the scalar `PhpType` they produce — deliberately not exhaustive
+// (no `json`/`uuid`/`date`/...): an unrecognized method name is just skipped,
+// same "approximate hint beats none" tradeoff `$fillable` columns already
+// accept by surfacing untyped.
+const MIGRATION_COLUMN_SCALAR_TYPES: Record<string, string> = {
+  string: "string",
+  text: "string",
+  char: "string",
+  integer: "int",
+  bigInteger: "int",
+  unsignedBigInteger: "int",
+  smallInteger: "int",
+  boolean: "bool",
+  decimal: "float",
+  float: "float",
+  double: "float",
+};
+
+/**
+ * Fase 15: a model's columns as declared in its migration(s) — no
+ * `$fillable`/docblock required. Table name is derived purely by Laravel's
+ * own naming convention (snake_case + pluralized short class name); a model
+ * overriding `protected $table` isn't read here (gap accepted, same class of
+ * gap as the pluralizer's irregular-plural blind spot below). Aggregates
+ * every `Schema::create`/`Schema::table` closure mentioning that table name,
+ * anywhere in the workspace — a column later dropped via `dropColumn` still
+ * shows up (no chronological schema reconstruction), same accepted gap as
+ * `$fillable` never reflecting a later runtime mutation.
+ */
+function provideMigrationColumnVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
+  if (!isEloquentModel(fqn, context)) return [];
+  if (context.listWorkspaceFiles(MIGRATIONS_DIRECTORY).length === 0) return [];
+
+  const tableName = pluralize(toSnakeCase(classNameOf(fqn)));
+  const seenColumnNames = new Set<string>();
+  const members: VirtualMember[] = [];
+
+  function addOnce(name: string, type: string): void {
+    if (seenColumnNames.has(name)) return;
+    seenColumnNames.add(name);
+    members.push({ name, kind: "property", type });
+  }
+
+  for (const { methodName, firstArgumentValue } of context.findClosureCalls(["create", "table"], tableName)) {
+    if (methodName === "timestamps") {
+      addOnce("created_at", "string");
+      addOnce("updated_at", "string");
+    } else if (methodName === "softDeletes") {
+      addOnce("deleted_at", "string");
+    } else if (firstArgumentValue) {
+      const scalarType = MIGRATION_COLUMN_SCALAR_TYPES[methodName];
+      if (scalarType) addOnce(firstArgumentValue, scalarType);
+    }
+  }
+
+  return members;
+}
+
 export function provideEloquentVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
   return [
     ...provideAttributeVirtualMembers(fqn, context),
     ...provideRelationVirtualMembers(fqn, context),
     ...provideQueryBuilderVirtualMembers(fqn, context),
+    ...provideMigrationColumnVirtualMembers(fqn, context),
   ];
 }

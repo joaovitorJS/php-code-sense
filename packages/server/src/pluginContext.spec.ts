@@ -162,6 +162,40 @@ describe("createPluginContext", () => {
     expect(context.getMethodReturnCall("App\\Models\\DoesNotExist", "comments")).toBeUndefined();
   });
 
+  it("Fase 15: findClosureCalls aggregates column-defining calls from a Schema::create closure", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        "file:///create_posts.php",
+        "<?php\nSchema::create('posts', function (Blueprint $table) {\n    $table->string('title');\n    $table->timestamps();\n});\n",
+      ),
+    );
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.findClosureCalls(["create", "table"], "posts")).toEqual([
+      { methodName: "string", firstArgumentValue: "title" },
+      { methodName: "timestamps", firstArgumentValue: undefined },
+    ]);
+    expect(context.findClosureCalls(["create", "table"], "comments")).toEqual([]);
+  });
+
+  it("Fase 15: listWorkspaceFiles lists only the files directly inside a directory, non-recursively", () => {
+    const index = new SymbolIndex();
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, {}));
+
+    expect(context.listWorkspaceFiles("resources/views")).toEqual(["resources/views/welcome.blade.php"]);
+    expect(context.listWorkspaceFiles("does/not/exist")).toEqual([]);
+  });
+
+  it("Fase 15: findChainedCallArgument finds the earlier chained call's first string argument", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///web.php", "<?php\nRoute::get('/posts/{id}', fn () => 1)->name('posts.show');\n"));
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.findChainedCallArgument("name", "posts.show")).toBe("/posts/{id}");
+    expect(context.findChainedCallArgument("name", "no.such.route")).toBeUndefined();
+  });
+
   it("Fase 10.1, against the real fixture: recognizes Post::comments() (hasMany) and Comment::post() (belongsTo)", () => {
     const index = new SymbolIndex();
     indexWorkspace(FIXTURE_ROOT, index);
@@ -178,5 +212,34 @@ describe("createPluginContext", () => {
       calleeMethodName: "belongsTo",
       firstArgumentClassName: "App\\Models\\Post",
     });
+  });
+
+  it("Fase 15, against the real fixture: findClosureCalls/listWorkspaceFiles surface the posts migrations' columns, aggregated across both create and a later table migration", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, loadComposerAutoload(FIXTURE_ROOT)));
+
+    expect(context.listWorkspaceFiles("database/migrations")).toEqual(
+      expect.arrayContaining([
+        "database/migrations/2024_01_01_000000_create_posts_table.php",
+        "database/migrations/2024_02_01_000000_add_excerpt_to_posts_table.php",
+      ]),
+    );
+
+    const columns = context.findClosureCalls(["create", "table"], "posts");
+    expect(columns).toContainEqual({ methodName: "string", firstArgumentValue: "slug" });
+    expect(columns).toContainEqual({ methodName: "integer", firstArgumentValue: "views_count" });
+    expect(columns).toContainEqual({ methodName: "boolean", firstArgumentValue: "is_published" });
+    expect(columns).toContainEqual({ methodName: "timestamps", firstArgumentValue: undefined });
+    // aggregated from the second (Schema::table) migration, not just the original create:
+    expect(columns).toContainEqual({ methodName: "string", firstArgumentValue: "excerpt" });
+  });
+
+  it("Fase 15, against the real fixture: findChainedCallArgument finds posts.show's own URI, chained across ->name(...) on its own line", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const context = createPluginContext(index, new CrossFileIndex(FIXTURE_ROOT, index, loadComposerAutoload(FIXTURE_ROOT)));
+
+    expect(context.findChainedCallArgument("name", "posts.show")).toBe("/posts/{id}");
   });
 });

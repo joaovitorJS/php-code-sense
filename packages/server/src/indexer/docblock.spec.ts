@@ -58,7 +58,7 @@ describe("parseDocBlock", () => {
 
   it("returns empty collections for a docblock with no recognized tags", () => {
     const doc = parseDocBlock("/**\n * Just a description, no tags.\n */");
-    expect(doc).toEqual({ params: [], properties: [], methods: [], see: [], templates: [] });
+    expect(doc).toEqual({ params: [], properties: [], methods: [], see: [], templates: [], mixins: [] });
   });
 
   it("Fase 14: reads a bare @template tag, with no bound", () => {
@@ -91,5 +91,15 @@ describe("parseDocBlock", () => {
     expect(doc.see).toEqual([
       { target: "App\\Models\\Post", range: { start: { line: 11, character: 8 }, end: { line: 11, character: 23 } } },
     ]);
+  });
+
+  it("Fase 15: reads a single @mixin tag", () => {
+    const doc = parseDocBlock("/**\n * @mixin \\Illuminate\\Routing\\Router\n */");
+    expect(doc.mixins).toEqual(["\\Illuminate\\Routing\\Router"]);
+  });
+
+  it("Fase 15: reads multiple @mixin tags in source order", () => {
+    const doc = parseDocBlock("/**\n * @mixin HasSlug\n * @mixin HasCover\n */");
+    expect(doc.mixins).toEqual(["HasSlug", "HasCover"]);
   });
 });

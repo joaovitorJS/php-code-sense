@@ -922,4 +922,63 @@ describe("walk — generics/templates (Fase 14)", () => {
     expect(addComment?.returnType).toEqual({ kind: "class", name: "App\\Models\\Comment" });
     expect(addComment?.parameters?.[0]?.type).toEqual({ kind: "class", name: "App\\Models\\Comment" });
   });
+
+  describe("Fase 15: closureCalls", () => {
+    it("captures each column-defining call inside a Schema::create closure, keeping only the innermost of each chain", () => {
+      const { ast } = parseDocument(
+        "file:///migration.php",
+        `<?php
+Schema::create('posts', function (Blueprint $table) {
+    $table->string('title');
+    $table->string('slug')->nullable();
+    $table->integer('views_count')->default(0);
+    $table->timestamps();
+});
+`,
+      );
+      const { closureCalls } = walk(ast);
+      expect(closureCalls).toHaveLength(1);
+      expect(closureCalls[0]).toEqual({
+        outerCalleeName: "create",
+        outerFirstArgument: "posts",
+        innerCalls: [
+          { methodName: "string", firstArgumentValue: "title" },
+          { methodName: "string", firstArgumentValue: "slug" },
+          { methodName: "integer", firstArgumentValue: "views_count" },
+          { methodName: "timestamps", firstArgumentValue: undefined },
+        ],
+      });
+    });
+
+    it("does nothing for a call whose last argument isn't a closure, or whose first argument isn't a string literal", () => {
+      const { ast } = parseDocument(
+        "file:///test.php",
+        "<?php\nfoo('bar', 5);\nSchema::create($dynamicName, function (Blueprint $table) {\n    $table->string('title');\n});\n",
+      );
+      const { closureCalls } = walk(ast);
+      expect(closureCalls).toEqual([]);
+    });
+
+    it("ignores a closure with no parameters", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nSchema::create('posts', function () {\n    doSomething();\n});\n");
+      const { closureCalls } = walk(ast);
+      expect(closureCalls).toEqual([]);
+    });
+  });
+
+  describe("Fase 15: chainedFirstArgumentValue", () => {
+    it("captures the earlier chained call's first string argument on a ->name(...) call", () => {
+      const { ast } = parseDocument("file:///routes.php", "<?php\nRoute::get('/posts/{id}', $handler)->name('posts.show');\n");
+      const { references } = walk(ast);
+      const nameArg = references.find((r) => r.kind === "string-argument" && r.callFunctionName === "name");
+      expect(nameArg?.chainedFirstArgumentValue).toBe("/posts/{id}");
+    });
+
+    it("leaves it undefined for a plain (non-chained) call", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nroute('posts.show');\n");
+      const { references } = walk(ast);
+      const arg = references.find((r) => r.kind === "string-argument" && r.callFunctionName === "route");
+      expect(arg?.chainedFirstArgumentValue).toBeUndefined();
+    });
+  });
 });

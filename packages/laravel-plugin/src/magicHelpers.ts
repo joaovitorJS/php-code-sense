@@ -100,8 +100,9 @@ export function resolveLaravelMagicString(reference: MagicStringReference, _from
 
 // LSP's CompletionItemKind.Constant (21) — a raw literal, same reasoning as
 // blade/index.ts's own VARIABLE_COMPLETION_KIND (avoids a direct dependency
-// on vscode-languageserver-types just for one enum member).
-const ENV_KEY_COMPLETION_KIND = 21;
+// on vscode-languageserver-types just for one enum member). Shared by every
+// raw-literal completion this file offers (env keys, route parameters).
+const RAW_LITERAL_COMPLETION_KIND = 21;
 
 // Matches an unterminated `env('PARTIAL` / `env("PARTIAL` right up to the
 // cursor — mid-typing, so the string isn't closed yet. Env var names are
@@ -132,7 +133,50 @@ export function provideEnvCompletionItems(uri: string, position: Position, conte
     const key = /^([A-Za-z0-9_]+)=/.exec(line)?.[1];
     if (!key || seen.has(key) || !key.startsWith(partial)) continue;
     seen.add(key);
-    items.push({ label: key, kind: ENV_KEY_COMPLETION_KIND, insertText: key });
+    items.push({ label: key, kind: RAW_LITERAL_COMPLETION_KIND, insertText: key });
+  }
+  return items;
+}
+
+// Matches `route('posts.show', [` right up to the cursor — optionally with
+// zero or more already-typed `'key' => value,` pairs before it, and a
+// partial key (possibly empty) being typed right now. Same single-line, not-
+// a-real-parse cut as `ENV_CALL_PREFIX_PATTERN` above — a multi-line array
+// literal isn't recognized (an accepted gap, not attempted).
+const ROUTE_PARAMETER_CALL_PREFIX_PATTERN =
+  /\broute\(\s*['"]([\w.]+)['"]\s*,\s*\[\s*(?:['"][A-Za-z0-9_]*['"]\s*=>\s*[^,]*,\s*)*['"]?([A-Za-z0-9_]*)$/;
+
+// `{id}`/`{id?}` (Laravel's optional-parameter marker, ignored here — either
+// way it's the same parameter name to offer).
+const ROUTE_URI_PARAMETER_PATTERN = /\{(\w+)\??\}/g;
+
+/**
+ * Fase 15: autocomplete for a named route's own `{param}` placeholders when
+ * filling in `route('posts.show', [...])`'s second argument — e.g. offers
+ * `id` for a route registered as `Route::get('/posts/{id}', ...)->name('posts.show')`.
+ * Reuses the core's generic `findChainedCallArgument` (the URI string chained
+ * onto the `->name(...)` call) — the core has no idea these are route
+ * parameters, only that a `->name(x)` call was itself chained onto another
+ * call whose first argument was a string.
+ */
+export function provideRouteParameterCompletionItems(uri: string, position: Position, context: PluginContext): CompletionItem[] {
+  const line = context.getDocumentText(uri)?.split("\n")[position.line];
+  if (line === undefined) return [];
+
+  const match = ROUTE_PARAMETER_CALL_PREFIX_PATTERN.exec(line.slice(0, position.character));
+  if (!match) return [];
+  const [, routeName, partial] = match;
+
+  const routeUri = context.findChainedCallArgument("name", routeName!);
+  if (!routeUri) return [];
+
+  const seen = new Set<string>();
+  const items: CompletionItem[] = [];
+  for (const paramMatch of routeUri.matchAll(ROUTE_URI_PARAMETER_PATTERN)) {
+    const name = paramMatch[1]!;
+    if (seen.has(name) || !name.startsWith(partial!)) continue;
+    seen.add(name);
+    items.push({ label: name, kind: RAW_LITERAL_COMPLETION_KIND, insertText: name });
   }
   return items;
 }

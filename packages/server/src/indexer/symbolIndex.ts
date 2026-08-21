@@ -1,7 +1,17 @@
 import type { Program } from "php-parser";
 import type { Position, Range } from "vscode-languageserver/node";
 import type { ParsedDocument } from "../parser/parseDocument";
-import { walk, type AssignmentEntry, type CallSiteEntry, type ImportEntry, type IndexedSymbol, type ReferenceEntry, type SymbolKind, type TypeGuardEntry } from "./walk";
+import {
+  walk,
+  type AssignmentEntry,
+  type CallSiteEntry,
+  type ClosureCallEntry,
+  type ImportEntry,
+  type IndexedSymbol,
+  type ReferenceEntry,
+  type SymbolKind,
+  type TypeGuardEntry,
+} from "./walk";
 
 export interface FileIndex {
   uri: string;
@@ -13,6 +23,7 @@ export interface FileIndex {
   assignments: AssignmentEntry[];
   callSites: CallSiteEntry[];
   typeGuards: TypeGuardEntry[];
+  closureCalls: ClosureCallEntry[];
 }
 
 /** What's under the cursor: a name to resolve, whether it came from a reference or a declaration itself. */
@@ -43,7 +54,7 @@ export class SymbolIndex {
   private readonly files = new Map<string, FileIndex>();
 
   indexDocument(parsed: ParsedDocument): FileIndex {
-    const { symbols, references, namespace, imports, assignments, callSites, typeGuards } = walk(parsed.ast);
+    const { symbols, references, namespace, imports, assignments, callSites, typeGuards, closureCalls } = walk(parsed.ast);
     const fileIndex: FileIndex = {
       uri: parsed.uri,
       symbols,
@@ -54,6 +65,7 @@ export class SymbolIndex {
       assignments,
       callSites,
       typeGuards,
+      closureCalls,
     };
     this.files.set(parsed.uri, fileIndex);
     return fileIndex;
@@ -132,6 +144,37 @@ export class SymbolIndex {
       }
     }
     return [];
+  }
+
+  /**
+   * Fase 15: every inner call captured from a closure passed to a call whose
+   * own short name is one of `outerCalleeNames` and whose first argument is
+   * `outerFirstArgument`, across the whole indexed workspace — e.g. every
+   * column-defining call inside any `Schema::create('posts', ...)`/
+   * `Schema::table('posts', ...)`'s closure body.
+   */
+  findClosureCalls(outerCalleeNames: readonly string[], outerFirstArgument: string): Array<{ methodName: string; firstArgumentValue?: string }> {
+    const hits: Array<{ methodName: string; firstArgumentValue?: string }> = [];
+    for (const file of this.files.values()) {
+      for (const entry of file.closureCalls) {
+        if (outerCalleeNames.includes(entry.outerCalleeName) && entry.outerFirstArgument === outerFirstArgument) {
+          hits.push(...entry.innerCalls);
+        }
+      }
+    }
+    return hits;
+  }
+
+  /** Fase 15: the first `chainedFirstArgumentValue` found among string-literal arguments equal to `value`, passed to a call whose short name is `functionName` — e.g. the URI (`"/posts/{id}"`) for `Route::get('/posts/{id}', ...)->name('posts.show')` given `("name", "posts.show")`. `undefined` if no such call is found, or it isn't itself chained onto another call with a string-literal first argument. */
+  findChainedCallArgument(functionName: string, value: string): string | undefined {
+    for (const file of this.files.values()) {
+      for (const ref of file.references) {
+        if (ref.kind === "string-argument" && ref.callFunctionName === functionName && ref.name === value && ref.chainedFirstArgumentValue !== undefined) {
+          return ref.chainedFirstArgumentValue;
+        }
+      }
+    }
+    return undefined;
   }
 
   /** The class/interface/trait/enum whose body range contains `position`, if any — for `self`/`static`/`parent` at a position with no reference yet (e.g. mid-completion). */

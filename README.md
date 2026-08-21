@@ -814,18 +814,67 @@ aditivas, não a reescrita que a nota de risco original temia:**
 
 ### Fase 15 — Laravel: dados de Model mais ricos
 
-- [ ] Colunas de Model via migration (`Schema::create`/`Schema::table`) —
+- [x] Colunas de Model via migration (`Schema::create`/`Schema::table`) —
       autocomplete de coluna mesmo sem `$fillable` típico ou docblock manual
-- [ ] `@mixin` em Facades — seguir o docblock da classe real pra achar
+- [x] `@mixin` em Facades — seguir o docblock da classe real pra achar
       métodos do Facade
-- [ ] `route('nome', [...])` sugerindo os parâmetros nomeados da rota (hoje
+- [x] `route('nome', [...])` sugerindo os parâmetros nomeados da rota (hoje
       só resolvemos o nome da rota pro arquivo)
-- [ ] Arquivo de hints manual estilo `ide.json` — usuário declara tipos/
+- [x] Arquivo de hints manual estilo `ide.json` — usuário declara tipos/
       métodos mágicos sem precisar de docblock no código
 
 **Marco:** autocomplete de coluna funciona no caso comum de projeto Laravel
 real (migration como fonte da verdade), não só quando o dev documentou tudo
 manualmente.
+
+**Achados que mudaram o desenho:**
+
+- **`@mixin` não é uma convenção do Laravel — é uma tag PHPDoc genérica**
+  (PHPStorm/phpDocumentor), então pela própria regra de ouro do CLAUDE.md
+  ("isso é válido pra PHP puro? Se sim, vai pro core") foi implementado em
+  `docblock.ts`/`hierarchy.ts` (core), não no `laravel-plugin` — mesmo
+  caminho que `@see`/`@template` já tinham seguido. `getAllMembers` passou a
+  percorrer `@mixin` como mais um ancestral (mesma prioridade "nearest
+  wins" de `extends`/traits), sem lógica de conflito nova. Isso também
+  reaproveita de graça o mecanismo de `@method` (ide-helper) que já
+  existia: quando a classe real de um Facade e o alvo do seu `@mixin`
+  estão ambas indexadas, funciona sem o `laravel-plugin` saber o que é
+  Facade — o gap aceito é que isso normalmente exige indexar `vendor/`
+  (incomum), então na prática beneficia mais classes da própria aplicação
+  que documentam `@mixin` manualmente.
+- **Colunas de Model via migration foi a única sub-feature que exigiu
+  captura nova no core**, e ficou 100% agnóstica de framework: `walk.ts`
+  ganhou `ClosureCallEntry` — "uma chamada cujo último argumento é uma
+  closure e primeiro argumento é uma string literal" (`Schema::create`/
+  `Schema::table`), capturando, pra cada statement solto no corpo da
+  closure, só a chamada mais interna de uma cadeia de método sobre o
+  parâmetro da própria closure (`string` em `$table->string('title')->nullable()`).
+  O core nunca aprende que isso é uma migration — só o `laravel-plugin`
+  (`eloquent.ts`) sabe mapear `string`/`integer`/`boolean`/... pro
+  `PhpType` escalar certo, expandir `timestamps()`/`softDeletes()`, e
+  derivar o nome da tabela via convenção (pluralização + snake_case do
+  nome curto da classe — sem plural irregular, sem ler `protected $table`,
+  gaps aceitos). Migrations de todas as tabelas mencionadas são agregadas
+  (`create` + `table` subsequentes), então uma coluna removida depois via
+  `dropColumn` ainda aparece — não há reconstrução cronológica do schema.
+- **`route('nome', [...])` reaproveitou quase tudo que já existia** — só
+  precisou de um campo novo (`chainedFirstArgumentValue`) no
+  `ReferenceEntry` existente, capturando o primeiro argumento de uma
+  chamada anterior na cadeia (`Route::get('/posts/{id}', ...)` antes do
+  `->name(...)`). Ao planejar, cheguei a cogitar estender o retorno de
+  `findCallArgumentReferences` com esse campo, mas `SymbolLocation` é um
+  tipo genérico reusado em vários hooks — poluí-lo por uma feature
+  específica seria errado, então virou um método novo e separado
+  (`findChainedCallArgument`). Extrair os `{param}` da URI é regex simples
+  no `laravel-plugin`, o core não sabe que aquilo é uma rota.
+- **Arquivo de hints manual (`ide.json`) foi o mais simples dos 4** —
+  reaproveitou `resolveWorkspaceFile`+`getDocumentText` (já existentes) sem
+  nenhuma mudança no core. Diferente dos outros contribuidores de
+  `VirtualMember` do `eloquent.ts` (todos condicionados a
+  `isEloquentModel`), esse vale pra qualquer classe — virou um contribuidor
+  independente, somado ao lado de `provideEloquentVirtualMembers` no
+  `provideVirtualMembers` combinado.
+- `CACHE_FORMAT_VERSION` subiu de novo (`FileIndex` ganhou `closureCalls`).
 
 ### Fase 16 — Blade avançado
 

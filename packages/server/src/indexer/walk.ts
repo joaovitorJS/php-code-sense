@@ -119,6 +119,16 @@ export interface ReferenceEntry {
    * diagnostics do), the same way `self` already resolves.
    */
   receiverVariableName?: string;
+  /**
+   * Fase 15 — only for `kind: "string-argument"`, when this call is itself
+   * chained onto another call (`Route::get('/posts/{id}', ...)->name('posts.show')`
+   * — the `'posts.show'` entry's callee is `.name`, whose receiver `.what` is
+   * itself a `call`): that earlier call's own first argument, when it's a
+   * string literal (`"/posts/{id}"`). Framework-agnostic: describes only
+   * "the call this one is chained onto had a string as its first argument",
+   * without knowing anything about routes.
+   */
+  chainedFirstArgumentValue?: string;
 }
 
 /** One `use` import: the local name code refers to it by, and the FQN it actually points to. */
@@ -197,6 +207,26 @@ export interface TypeGuardEntry {
   containerClassName?: string;
 }
 
+/**
+ * Fase 15: one call whose last argument is a closure and whose first
+ * argument is a string literal (e.g. `Schema::create('posts', function
+ * (Blueprint $table) { ... })`) — fully framework-agnostic: the core has no
+ * idea this is a migration. `innerCalls` lists every top-level statement
+ * inside the closure's body that's a method call chain rooted at the
+ * closure's own (first) parameter, keeping only the *innermost* call in
+ * each chain (the one closest to the parameter variable — `string` in
+ * `$table->string('title')->nullable()`), since that's the call whose first
+ * argument (if any) names the "thing" (a column) the rest of the chain only
+ * modifies.
+ */
+export interface ClosureCallEntry {
+  /** The short name of the function/method the closure was passed to (`"create"`, `"table"`, ...). */
+  outerCalleeName: string;
+  /** That same call's own first argument, when it's a string literal (e.g. the table name). */
+  outerFirstArgument: string;
+  innerCalls: Array<{ methodName: string; firstArgumentValue?: string }>;
+}
+
 export interface WalkResult {
   symbols: IndexedSymbol[];
   references: ReferenceEntry[];
@@ -205,6 +235,7 @@ export interface WalkResult {
   assignments: AssignmentEntry[];
   callSites: CallSiteEntry[];
   typeGuards: TypeGuardEntry[];
+  closureCalls: ClosureCallEntry[];
 }
 
 // php-parser's own types.d.ts is imprecise for some fields (e.g. Class.extends
@@ -337,6 +368,7 @@ export function walk(program: Program): WalkResult {
   const imports: ImportEntry[] = [];
   const assignments: AssignmentEntry[] = [];
   const typeGuards: TypeGuardEntry[] = [];
+  const closureCalls: ClosureCallEntry[] = [];
   let namespace: string | undefined;
   // Tracks the class/interface/trait/enum we're lexically inside, independent of
   // `containerName` (which tracks a *declared symbol's* owner, e.g. a method's
@@ -749,7 +781,14 @@ export function walk(program: Program): WalkResult {
     return undefined;
   }
 
-  function captureStringArguments(functionName: string, args: unknown): void {
+  /** First argument's own string-literal value, when it is one — `undefined` for anything else (no arguments, a non-string first argument, ...). */
+  function firstStringLiteralArgument(args: unknown): string | undefined {
+    if (!Array.isArray(args) || args.length === 0) return undefined;
+    const first = args[0];
+    return isNode(first) && first.kind === "string" && typeof first.value === "string" ? first.value : undefined;
+  }
+
+  function captureStringArguments(functionName: string, args: unknown, chainedFirstArgumentValue: string | undefined): void {
     if (!Array.isArray(args)) return;
     args.forEach((arg, index) => {
       if (isNode(arg) && arg.kind === "string" && typeof arg.value === "string" && arg.loc) {
@@ -761,9 +800,73 @@ export function walk(program: Program): WalkResult {
           callFunctionName: functionName,
           callArgumentIndex: index,
           siblingDataKeys: index === 0 ? extractDataKeys(args[1]) : undefined,
+          chainedFirstArgumentValue: index === 0 ? chainedFirstArgumentValue : undefined,
         });
       }
     });
+  }
+
+  /** The closure's own first parameter's bare name (e.g. `"table"` for `function (Blueprint $table) { ... }`) — `undefined` if it takes none. */
+  function closureParameterName(closure: AnyNode): string | undefined {
+    const params = Array.isArray(closure.arguments) ? closure.arguments.filter(isNode) : [];
+    const first = params[0];
+    if (!first) return undefined;
+    return nameOf(first.name, first)?.name;
+  }
+
+  // Follows a `$table->string('title')->nullable()`-style chain down to the
+  // innermost call rooted directly at `$variableName` (`string`, not
+  // `nullable`) — that's the call whose own first argument (if any) names
+  // the "thing" (a column) the rest of the chain only further describes.
+  function innermostVariableMethodCall(node: unknown, variableName: string): AnyNode | undefined {
+    if (!isNode(node) || node.kind !== "call") return undefined;
+    const callee = node.what;
+    if (!isNode(callee) || callee.kind !== "propertylookup") return undefined;
+    const receiver = callee.what;
+    if (isNode(receiver) && receiver.kind === "variable" && receiver.name === variableName) return node;
+    return innermostVariableMethodCall(receiver, variableName);
+  }
+
+  // Fase 15: `Schema::create('posts', function (Blueprint $table) { $table->string('title'); ... })`
+  // — captured fully generically: the core never learns this is a migration,
+  // only that "a call whose first argument is a string and last argument is
+  // a closure had these method calls chained off its closure's own first
+  // parameter, inside its body's top-level statements."
+  function captureClosureCalls(outerCalleeName: string | undefined, args: unknown): void {
+    if (!outerCalleeName || !Array.isArray(args) || args.length === 0) return;
+    const last = args[args.length - 1];
+    if (!isNode(last) || last.kind !== "closure") return;
+    const outerFirstArgument = firstStringLiteralArgument(args);
+    if (outerFirstArgument === undefined) return;
+
+    const paramName = closureParameterName(last);
+    if (!paramName) return;
+    const body = last.body;
+    if (!isNode(body) || body.kind !== "block" || !Array.isArray(body.children)) return;
+
+    const innerCalls: Array<{ methodName: string; firstArgumentValue?: string }> = [];
+    for (const statement of body.children) {
+      if (!isNode(statement) || statement.kind !== "expressionstatement") continue;
+      const innermost = innermostVariableMethodCall(statement.expression, paramName);
+      if (!innermost) continue;
+      const propertylookup = innermost.what as AnyNode;
+      const offset = propertylookup.offset;
+      if (!isNode(offset) || typeof offset.name !== "string") continue;
+      innerCalls.push({ methodName: offset.name, firstArgumentValue: firstStringLiteralArgument(innermost.arguments) });
+    }
+
+    if (innerCalls.length > 0) closureCalls.push({ outerCalleeName, outerFirstArgument, innerCalls });
+  }
+
+  // Fase 15: only meaningful for a `propertylookup` callee whose own
+  // receiver (`.what`) is itself a `call` with a string-literal first
+  // argument (`Route::get('/posts/{id}', ...)->name(...)`) — anything else
+  // (a plain call, a variable receiver, ...) yields `undefined`.
+  function chainedFirstArgumentValueOf(callee: unknown): string | undefined {
+    if (!isNode(callee) || callee.kind !== "propertylookup") return undefined;
+    const receiver = callee.what;
+    if (!isNode(receiver) || receiver.kind !== "call") return undefined;
+    return firstStringLiteralArgument(receiver.arguments);
   }
 
   // `$post->save()` — the method name (`callee.offset`) as its own reference,
@@ -825,7 +928,8 @@ export function walk(program: Program): WalkResult {
       visitNode(callee, containerName);
     }
     const shortName = calleeShortName(callee);
-    if (shortName) captureStringArguments(shortName, node.arguments);
+    if (shortName) captureStringArguments(shortName, node.arguments, chainedFirstArgumentValueOf(callee));
+    captureClosureCalls(shortName, node.arguments);
     visitChildren(node.arguments, containerName);
   }
 
@@ -1170,5 +1274,5 @@ export function walk(program: Program): WalkResult {
   }
 
   visitNode(program, undefined);
-  return { symbols, references, namespace, imports, assignments, callSites, typeGuards };
+  return { symbols, references, namespace, imports, assignments, callSites, typeGuards, closureCalls };
 }

@@ -42,6 +42,8 @@ export interface DocBlock {
   see: DocSeeTag[];
   /** Fase 14 — every `@template` tag a class/interface/trait declares, in source order. */
   templates: DocTemplateTag[];
+  /** Fase 15 — bare (unresolved) names from every `@mixin` tag, in source order — a generic PHPStorm/phpDocumentor convention ("this class also has everything `X` has"), not a Laravel one; `hierarchy.ts`'s `getAllMembers` treats these as one more ancestor to walk, same as `extends`/`implements`/used traits. */
+  mixins: string[];
 }
 
 // One type "word": optional `?` nullable prefix, a name (namespaced via `\`), an
@@ -61,6 +63,7 @@ const METHOD_RE = new RegExp(`^@method\\s+(static\\s+)?(${TYPE_EXPR})\\s+(\\w+)\
 // discards a relation's method name elsewhere in the project.
 const SEE_RE = /^@see\s+([\w\\]+)(?:::\w+(?:\(\))?)?/;
 const TEMPLATE_RE = new RegExp(`^@template\\s+(\\w+)(?:\\s+of\\s+(${TYPE_EXPR}))?`);
+const MIXIN_RE = /^@mixin\s+([\w\\]+)/;
 
 function stripDelimiters(raw: string): string[] {
   return raw
@@ -86,7 +89,7 @@ function stripDelimiters(raw: string): string[] {
  * the target text's real column in the original source line.
  */
 export function parseDocBlock(raw: string, startLine?: number): DocBlock {
-  const doc: DocBlock = { params: [], properties: [], methods: [], see: [], templates: [] };
+  const doc: DocBlock = { params: [], properties: [], methods: [], see: [], templates: [], mixins: [] };
   const strippedLines = stripDelimiters(raw);
   const rawLines = raw.split("\n");
 
@@ -138,6 +141,12 @@ export function parseDocBlock(raw: string, startLine?: number): DocBlock {
     const template = TEMPLATE_RE.exec(line);
     if (template) {
       doc.templates.push({ name: template[1], bound: template[2] });
+      continue;
+    }
+
+    const mixin = MIXIN_RE.exec(line);
+    if (mixin) {
+      doc.mixins.push(mixin[1]);
     }
   }
 

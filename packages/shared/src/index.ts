@@ -72,6 +72,26 @@ export interface PluginContext {
    * `<call>` means "this is a hasMany relation" is entirely up to the plugin.
    */
   getMethodReturnCall(fqn: string, methodName: string): { calleeMethodName: string; firstArgumentClassName?: string } | undefined;
+  /**
+   * Fase 15: every inner call captured from a closure passed as the last
+   * argument to a call whose own short name is one of `outerCalleeNames` and
+   * whose first argument is `outerFirstArgument`, across the whole indexed
+   * workspace — e.g. `findClosureCalls(["create", "table"], "posts")` for
+   * every column-defining call inside any `Schema::create('posts', function
+   * (Blueprint $table) { $table->string('title'); ... })`/`Schema::table('posts', ...)`.
+   * Framework-agnostic: the core has no idea this is a migration.
+   */
+  findClosureCalls(outerCalleeNames: readonly string[], outerFirstArgument: string): Array<{ methodName: string; firstArgumentValue?: string }>;
+  /** Every file directly inside `relativeDirectory` (from the workspace root, non-recursive), as workspace-root-relative POSIX paths — empty if the directory doesn't exist. */
+  listWorkspaceFiles(relativeDirectory: string): string[];
+  /**
+   * The value a call was chained onto, when that call is itself the receiver
+   * of another call whose short name is `functionName` and first argument is
+   * the string literal `value` — e.g. `findChainedCallArgument("name", "posts.show")`
+   * returns `"/posts/{id}"` for `Route::get('/posts/{id}', ...)->name('posts.show')`.
+   * `undefined` if no such call is found, or it isn't chained this way.
+   */
+  findChainedCallArgument(functionName: string, value: string): string | undefined;
 }
 
 /** A string-literal call argument at the cursor (e.g. `route('posts.show')`) — `value` is the string itself, `functionName` the call's short name. */

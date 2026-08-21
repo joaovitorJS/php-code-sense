@@ -120,6 +120,40 @@ describe("SymbolIndex", () => {
     expect(index.getCallDataKeys("view", "missing")).toEqual([]);
   });
 
+  it("Fase 15: findClosureCalls aggregates a migration's Schema::create/table closure calls across the workspace", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        "file:///create_posts.php",
+        "<?php\nSchema::create('posts', function (Blueprint $table) {\n    $table->string('title');\n});\n",
+      ),
+    );
+    index.indexDocument(
+      parseDocument(
+        "file:///add_slug.php",
+        "<?php\nSchema::table('posts', function (Blueprint $table) {\n    $table->string('slug')->nullable();\n});\n",
+      ),
+    );
+
+    const hits = index.findClosureCalls(["create", "table"], "posts");
+    expect(hits).toEqual([
+      { methodName: "string", firstArgumentValue: "title" },
+      { methodName: "string", firstArgumentValue: "slug" },
+    ]);
+
+    expect(index.findClosureCalls(["create", "table"], "comments")).toEqual([]);
+  });
+
+  it("Fase 15: findChainedCallArgument finds the earlier chained call's first string argument", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument("file:///web.php", "<?php\nRoute::get('/posts/{id}', fn () => 1)->name('posts.show');\n"),
+    );
+
+    expect(index.findChainedCallArgument("name", "posts.show")).toBe("/posts/{id}");
+    expect(index.findChainedCallArgument("name", "no.such.route")).toBeUndefined();
+  });
+
   it("restoreFileIndex injects an already-built FileIndex without re-running walk()", () => {
     const index = new SymbolIndex();
     const built = index.indexDocument(parseDocument(URI, SOURCE));

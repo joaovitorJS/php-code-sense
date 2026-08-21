@@ -171,3 +171,41 @@ describe("isSameOrDescendantOf", () => {
     expect(isSameOrDescendantOf(index, crossFileIndex, "App\\A", "App\\B")).toBe(false); // parent is not a descendant of its child
   });
 });
+
+describe("getAllMembers — @mixin (Fase 15)", () => {
+  it("includes a mixin target's own members, same as any other ancestor", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///router.php", "<?php\nnamespace Illuminate\\Routing;\nclass Router {\n  public function get() {}\n}\n"));
+    index.indexDocument(
+      parseDocument(
+        "file:///route.php",
+        "<?php\nnamespace Illuminate\\Support\\Facades;\nuse Illuminate\\Routing\\Router;\n/**\n * @mixin Router\n */\nclass Route {}\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const members = getAllMembers(index, crossFileIndex, "Illuminate\\Support\\Facades\\Route");
+    expect(members.some((m) => m.symbol.kind === "method" && m.symbol.name === "get")).toBe(true);
+  });
+
+  it("a class's own member of the same name wins over a mixin's (nearest-wins, same as any other ancestor)", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///base.php", "<?php\nclass Base {\n  public function run() {}\n}\n"));
+    index.indexDocument(
+      parseDocument("file:///c.php", "<?php\n/**\n * @mixin Base\n */\nclass C {\n  public function run() {}\n}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const members = getAllMembers(index, crossFileIndex, "C");
+    const run = members.filter((m) => m.symbol.kind === "method" && m.symbol.name === "run");
+    expect(run).toHaveLength(1);
+    expect(run[0]?.declaringFqn).toBe("C");
+  });
+
+  it("does nothing when the class has no @mixin tag", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///a.php", "<?php\nclass A {\n  public function f() {}\n}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    expect(getAllMembers(index, crossFileIndex, "A").map((m) => m.symbol.name)).toEqual(["f"]);
+  });
+});

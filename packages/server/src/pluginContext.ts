@@ -1,5 +1,5 @@
 import type { PluginContext, SymbolLocation } from "@php-code-sense/shared";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Location, Position } from "vscode-languageserver/node";
@@ -132,6 +132,25 @@ export function createPluginContext(
           ? resolveReferenceFqn(fileIndex, returnExpression.firstArgumentClassName)
           : undefined,
       };
+    },
+
+    findClosureCalls(outerCalleeNames, outerFirstArgument) {
+      return symbolIndex.findClosureCalls(outerCalleeNames, outerFirstArgument);
+    },
+
+    listWorkspaceFiles(relativeDirectory: string): string[] {
+      const dirPath = join(crossFileIndex.getRootPath(), relativeDirectory);
+      try {
+        return readdirSync(dirPath, { withFileTypes: true })
+          .filter((entry) => entry.isFile())
+          .map((entry) => `${relativeDirectory}/${entry.name}`);
+      } catch {
+        return [];
+      }
+    },
+
+    findChainedCallArgument(functionName: string, value: string): string | undefined {
+      return symbolIndex.findChainedCallArgument(functionName, value);
     },
   };
 }

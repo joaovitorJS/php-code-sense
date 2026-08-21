@@ -1,7 +1,8 @@
-import type { CompletionItem, FrameworkPlugin, Location, PluginContext, PluginHoverContent, Position, SymbolLocation } from "@php-code-sense/shared";
+import type { CompletionItem, FrameworkPlugin, Location, PluginContext, PluginHoverContent, Position, SymbolLocation, VirtualMember } from "@php-code-sense/shared";
 import { resolveFacadeTargetClass } from "./facades";
 import { isEloquentCollectionElementAccessor, provideEloquentVirtualMembers } from "./eloquent";
-import { provideEnvCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
+import { provideManualHintVirtualMembers } from "./manualHints";
+import { provideEnvCompletionItems, provideRouteParameterCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
 import { provideBladeCompletionItems, provideBladeDefinition } from "./blade";
 import { provideValidationRuleCompletionItems, provideValidationRuleHover } from "./validationRules";
 
@@ -16,12 +17,23 @@ function provideCompletionItems(uri: string, position: Position, context: Plugin
     ...provideBladeCompletionItems(uri, position, context),
     ...provideEnvCompletionItems(uri, position, context),
     ...provideValidationRuleCompletionItems(uri, position, context),
+    ...provideRouteParameterCompletionItems(uri, position, context),
   ];
 }
 
 /** Fase 10.5: the only current hover contributor — a validation rule's description inside a `rules()` method. */
 function provideHover(uri: string, position: Position, context: PluginContext): PluginHoverContent | undefined {
   return provideValidationRuleHover(uri, position, context);
+}
+
+/**
+ * Fase 15: `ide.json` manual hints apply to any class, not just Eloquent
+ * models — unlike `provideEloquentVirtualMembers`'s own sub-contributors
+ * (all gated on `isEloquentModel`), this one stands alongside it rather than
+ * inside it.
+ */
+function provideVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
+  return [...provideEloquentVirtualMembers(fqn, context), ...provideManualHintVirtualMembers(fqn, context)];
 }
 
 /**
@@ -42,7 +54,7 @@ function provideHover(uri: string, position: Position, context: PluginContext): 
 export const laravelPlugin: FrameworkPlugin = {
   name: "laravel",
   resolveSymbol: resolveFacadeSymbol,
-  provideVirtualMembers: provideEloquentVirtualMembers,
+  provideVirtualMembers,
   resolveMagicString: resolveLaravelMagicString,
   provideDefinition: provideBladeDefinition,
   provideCompletionItems,

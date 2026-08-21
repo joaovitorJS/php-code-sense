@@ -16,6 +16,9 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     findEnclosingMethodName: () => undefined,
     getMethodReturnCall: () => undefined,
     getOwnMethodNames: () => [],
+    findClosureCalls: () => [],
+    listWorkspaceFiles: () => [],
+    findChainedCallArgument: () => undefined,
     ...overrides,
   };
 }
@@ -161,6 +164,99 @@ describe("provideEloquentVirtualMembers — query builder (Fase 10.2)", () => {
   it("exposes no query-builder methods for a class that isn't an Eloquent model", () => {
     const context = stubContext({ isSameOrDescendantOf: () => false });
     expect(provideEloquentVirtualMembers("App\\Support\\NotAModel", context)).toEqual([]);
+  });
+});
+
+describe("provideEloquentVirtualMembers — migration columns (Fase 15)", () => {
+  it("surfaces columns from a Schema::create/table closure as typed virtual properties, deriving the table name from the model's own (pluralized, snake_case) short name", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      listWorkspaceFiles: (dir) => (dir === "database/migrations" ? ["database/migrations/x.php"] : []),
+      findClosureCalls: (names, table) =>
+        names.includes("create") && table === "posts"
+          ? [
+              { methodName: "string", firstArgumentValue: "title" },
+              { methodName: "integer", firstArgumentValue: "views_count" },
+              { methodName: "boolean", firstArgumentValue: "is_published" },
+              { methodName: "timestamps" },
+            ]
+          : [],
+    });
+
+    const members = provideEloquentVirtualMembers("App\\Models\\Post", context);
+    expect(members).toContainEqual({ name: "title", kind: "property", type: "string" });
+    expect(members).toContainEqual({ name: "views_count", kind: "property", type: "int" });
+    expect(members).toContainEqual({ name: "is_published", kind: "property", type: "bool" });
+    expect(members).toContainEqual({ name: "created_at", kind: "property", type: "string" });
+    expect(members).toContainEqual({ name: "updated_at", kind: "property", type: "string" });
+  });
+
+  it("expands softDeletes() into a deleted_at column", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      listWorkspaceFiles: () => ["database/migrations/x.php"],
+      findClosureCalls: () => [{ methodName: "softDeletes" }],
+    });
+
+    expect(provideEloquentVirtualMembers("App\\Models\\Post", context)).toContainEqual({
+      name: "deleted_at",
+      kind: "property",
+      type: "string",
+    });
+  });
+
+  it("skips a column-defining call with no recognized scalar type or no first argument", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      listWorkspaceFiles: () => ["database/migrations/x.php"],
+      findClosureCalls: () => [
+        { methodName: "dropColumn", firstArgumentValue: "legacy" },
+        { methodName: "id" },
+      ],
+    });
+
+    const members = provideEloquentVirtualMembers("App\\Models\\Post", context);
+    expect(members.some((m) => m.name === "legacy")).toBe(false);
+    expect(members.some((m) => m.name === "id")).toBe(false);
+  });
+
+  it("doesn't call findClosureCalls at all when the workspace has no migrations directory", () => {
+    let called = false;
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      listWorkspaceFiles: () => [],
+      findClosureCalls: () => {
+        called = true;
+        return [];
+      },
+    });
+
+    provideEloquentVirtualMembers("App\\Models\\Post", context);
+    expect(called).toBe(false);
+  });
+
+  it("returns nothing for a class that isn't an Eloquent model, even with matching migration columns", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => false,
+      listWorkspaceFiles: () => ["database/migrations/x.php"],
+      findClosureCalls: () => [{ methodName: "string", firstArgumentValue: "title" }],
+    });
+
+    expect(provideEloquentVirtualMembers("App\\Support\\NotAModel", context).some((m) => m.name === "title")).toBe(false);
+  });
+
+  it("derives an irregular-looking but still convention-following table name (Category -> categories) via the y -> ies rule", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      listWorkspaceFiles: () => ["database/migrations/x.php"],
+      findClosureCalls: (names, table) => (table === "categories" ? [{ methodName: "string", firstArgumentValue: "name" }] : []),
+    });
+
+    expect(provideEloquentVirtualMembers("App\\Models\\Category", context)).toContainEqual({
+      name: "name",
+      kind: "property",
+      type: "string",
+    });
   });
 });
 

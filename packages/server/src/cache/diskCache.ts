@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import type { FileIndex } from "../indexer/symbolIndex";
 
 /** Bumped whenever the shape of `CacheEntry`/`FileIndex` changes — a stored file whose version doesn't match is discarded wholesale, never migrated partially. Fase 14: bumped for `FileIndex.typeGuards`. */
-export const CACHE_FORMAT_VERSION = 2;
+export const CACHE_FORMAT_VERSION = 3;
 
 export interface CacheEntry {
   size: number;

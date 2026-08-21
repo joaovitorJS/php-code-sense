@@ -16,6 +16,9 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     findEnclosingMethodName: () => undefined,
     getMethodReturnCall: () => undefined,
     getOwnMethodNames: () => [],
+    findClosureCalls: () => [],
+    listWorkspaceFiles: () => [],
+    findChainedCallArgument: () => undefined,
     ...overrides,
   };
 }
