@@ -58,7 +58,22 @@ describe("parseDocBlock", () => {
 
   it("returns empty collections for a docblock with no recognized tags", () => {
     const doc = parseDocBlock("/**\n * Just a description, no tags.\n */");
-    expect(doc).toEqual({ params: [], properties: [], methods: [], see: [] });
+    expect(doc).toEqual({ params: [], properties: [], methods: [], see: [], templates: [] });
+  });
+
+  it("Fase 14: reads a bare @template tag, with no bound", () => {
+    const doc = parseDocBlock("/**\n * @template T\n */");
+    expect(doc.templates).toEqual([{ name: "T", bound: undefined }]);
+  });
+
+  it("Fase 14: reads a bounded @template T of Bound tag (real-world PHPStan/Psalm convention)", () => {
+    const doc = parseDocBlock("/**\n * @template T of Entity\n */");
+    expect(doc.templates).toEqual([{ name: "T", bound: "Entity" }]);
+  });
+
+  it("Fase 14: reads multiple @template tags in source order", () => {
+    const doc = parseDocBlock("/**\n * @template TKey\n * @template TValue\n */");
+    expect(doc.templates.map((t) => t.name)).toEqual(["TKey", "TValue"]);
   });
 
   it("reads @see targets, keeping only the class part of Class::method(), without a range when no startLine is given", () => {

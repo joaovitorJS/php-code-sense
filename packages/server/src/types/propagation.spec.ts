@@ -1,4 +1,5 @@
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
+import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "../parser/parseDocument";
@@ -318,5 +319,151 @@ describe("Fase 11: collection chaining — array itemType, arrayAccess, and isCo
 
     const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "id", END, undefined, 0, plugins, pluginContext);
     expect(type).toEqual({ kind: "scalar", name: "int" });
+  });
+});
+
+describe("Fase 14: generics/templates — @template substitution through a real method's @return T", () => {
+  it("resolves Collection<Post>->first() to Post, substituting the class's own @template", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(
+        URI,
+        [
+          "<?php",
+          "/**",
+          " * @template T",
+          " */",
+          "class Collection {",
+          "  /** @return T */",
+          "  public function first() {}",
+          "}",
+          "class Post {}",
+          "/**",
+          " * @return Collection<Post>",
+          " */",
+          "function getPosts() {}",
+          "$posts = getPosts();",
+          "$first = $posts->first();",
+        ].join("\n"),
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "first", END);
+    expect(type).toEqual({ kind: "class", name: "Post" });
+  });
+
+  it("leaves a bare class-name return type alone when it doesn't match any of the container's @template names", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(
+        URI,
+        "<?php\n/**\n * @template T\n */\nclass Box {\n  /** @return NotATemplate */\n  public function peek() {}\n}\n$box = new Box();\n$x = $box->peek();\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", END);
+    expect(type).toEqual({ kind: "class", name: "NotATemplate" });
+  });
+
+  it("resolveSelfStatic-style substitution also reaches inside a generic's own type arguments (Collection<static>)", () => {
+    // `findMethodReturnType` only looks at a class's own directly-declared
+    // methods (no hierarchy walk — a separate, pre-existing gap unrelated to
+    // generics), so `siblings()` is declared directly on `Post` here rather
+    // than on an ancestor, keeping this test focused on `static` resolving
+    // *inside* a generic's type arguments, not on inherited-method lookup.
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(
+        URI,
+        [
+          "<?php",
+          "class Post {",
+          "  /** @return Collection<static> */",
+          "  public function siblings() {}",
+          "}",
+          "$post = new Post();",
+          "$siblings = $post->siblings();",
+        ].join("\n"),
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const type = inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "siblings", END);
+    expect(type).toEqual({ kind: "generic", base: "Collection", typeArguments: [{ kind: "class", name: "Post" }] });
+  });
+
+  it("against the real fixture: BookStack's BaseRepo::create() @template is parsed without breaking anything (method-level @template — known gap, not substituted)", () => {
+    const fixtureRoot = fileURLToPath(new URL("../../../../fixtures/real-world/bookstack", import.meta.url));
+    const index = new SymbolIndex();
+    const uri = pathToFileURL(`${fixtureRoot}/app/Entities/Repos/BaseRepo.php`).href;
+    index.indexDocument(parseDocument(uri, readFileSync(fileURLToPath(uri), "utf8")));
+
+    const fileIndex = index.getFileIndex(uri)!;
+    const createMethod = fileIndex.symbols.find((s) => s.kind === "method" && s.name === "create" && s.containerName === "BaseRepo");
+    expect(createMethod?.docBlock?.templates).toEqual([{ name: "T", bound: "Entity" }]);
+  });
+});
+
+describe("Fase 14: type narrowing — instanceof/is_string() inside an if's own body", () => {
+  it("narrows a parameter with no other type info inside `if ($x instanceof Post)`", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass Post {}\nfunction f($x) {\n  if ($x instanceof Post) {\n    $y = $x;\n  }\n}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    // position inside the if's body, right after `$y = $x;`
+    const position = { line: 4, character: 12 };
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", position)).toEqual({ kind: "class", name: "Post" });
+  });
+
+  it("does not narrow once the position is past the if's own closing brace", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass Post {}\nfunction f($x) {\n  if ($x instanceof Post) {\n  }\n  $y = $x;\n}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const position = { line: 5, character: 8 };
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", position)).toBeUndefined();
+  });
+
+  it("a real assignment inside the narrowed block overrides the guard", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass Post {}\nclass Comment {}\nfunction f($x) {\n  if ($x instanceof Post) {\n    $x = new Comment();\n    $y = $x;\n  }\n}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const position = { line: 6, character: 12 };
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", position)).toEqual({ kind: "class", name: "Comment" });
+  });
+
+  it("narrows via is_string() to a scalar type", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nfunction f($x) {\n  if (is_string($x)) {\n    $y = $x;\n  }\n}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const position = { line: 3, character: 12 };
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", position)).toEqual({ kind: "scalar", name: "string" });
+  });
+
+  it("against the real fixture: narrows a parameter to App\\Models\\Post via a real `use` import", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+
+    const uri = "file:///scratch-narrowing.php";
+    const text = "<?php\nnamespace App\\Http\\Controllers;\nuse App\\Models\\Post;\nfunction handle($x) {\n  if ($x instanceof Post) {\n    $y = $x;\n  }\n}\n";
+    index.indexDocument(parseDocument(uri, text));
+
+    const position = { line: 5, character: 12 };
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, index.getFileIndex(uri)!, "x", position)).toEqual({
+      kind: "class",
+      name: "App\\Models\\Post",
+    });
   });
 });

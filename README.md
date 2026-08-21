@@ -764,20 +764,53 @@ cliente; sem essa capability, o rename continua só-texto como antes.
 
 ### Fase 14 — Type engine avançado
 
-- [ ] Type narrowing — `instanceof`/`is_string()`/etc. estreitando o tipo de
+- [x] Type narrowing — `instanceof`/`is_string()`/etc. estreitando o tipo de
       uma variável dentro de um bloco `if` (hoje o motor é "last-write-wins"
       no arquivo inteiro, sem análise de fluxo/branch)
-- [ ] Generics/templates — `@template`, `@template-extends`, `key-of<T>`,
-      `value-of<T>` (hoje `array<K,V>` é o único "genérico" suportado)
-
-**Nota de risco:** a fase mais arquitetural das cinco — branch merging e
-generics de verdade provavelmente exigem repensar `PhpType` e
-`resolveAssignmentSource`, não só uma extensão aditiva como as fases
-anteriores.
+- [x] Generics/templates — `@template`, `key-of<T>`, `value-of<T>` (hoje
+      `array<K,V>` é o único "genérico" suportado)
 
 **Marco:** o motor de tipos deixa de tratar cada arquivo como um bloco único
 sem ramificação, e passa a entender parâmetros de tipo genéricos declarados
 via docblock.
+
+**Achados que mudaram o desenho — os dois itens acabaram sendo extensões
+aditivas, não a reescrita que a nota de risco original temia:**
+
+- Type narrowing virou só mais um "candidato de tipo" pra
+  `inferVariableTypeAtPosition` (Fase 3.8) escolher — um guard nascido de
+  `if ($x instanceof Foo)`/`is_string($x)` tem posição de início de
+  validade igual à abertura do bloco, e só concorre quando a posição pedida
+  cai dentro do range do bloco; pegar sempre o candidato mais recente (regra
+  que já existia) já faz uma atribuição real dentro do bloco vencer o guard
+  automaticamente, sem lógica de "isso sobrescreve aquilo" nova. `&&` soma
+  guards dos dois lados; `||`, `else`, negação e "vazamento" de narrowing
+  após um `return`/`throw` (guard clause) ficam de fora, gap aceito.
+- Generics viraram um único `kind: "generic"` novo em `PhpType`
+  (`{ base, typeArguments }`, ex: `Collection<Post>`) — só um switch
+  exaustivo do projeto inteiro (`formatType`) precisou saber do novo `kind`.
+  `key-of<T>`/`value-of<T>` nem chegam a existir como tipo: são resolvidos
+  no parse, extraindo `keyType`/`itemType` de um array literal escrito ali
+  mesmo (`value-of<array<int, string>>` → `string`); um alias/constante que
+  "é" array em outro lugar não é seguido, cai em `mixed`. Substituição de
+  `@template` só acontece quando o site de chamada já anotou o tipo
+  concreto via docblock real (`@return Collection<Post>`) — não há
+  inferência de "que tipo essa instância carrega" a partir de como foi
+  construída, e `@template-extends`/`@template-implements` (propagar
+  substituição through herança) ficaram de fora.
+- **Bug pré-existente descoberto e corrigido no processo:** um nome de
+  classe bare dentro de QUALQUER `@param`/`@return`/`@var` nunca era
+  resolvido contra o namespace/imports do arquivo — `@return Comment` (sem
+  `use`, mesmo namespace) virava `{kind:"class", name:"Comment"}` cru, que
+  nunca batia com o FQN real (`App\Models\Comment`) em lugar nenhum. Passou
+  despercebido até generics precisarem resolver o argumento de tipo dentro
+  de `Collection<Post>` pra continuar a cadeia. Corrigido resolvendo todo
+  nome de classe encontrado num tipo parseado de docblock (recursivo —
+  dentro de `array<K,V>`, `union`, `generic`, etc.) contra o namespace/
+  imports do arquivo — com um cuidado extra: um nome que bate com um
+  `@template` da própria classe (ex: `T`) fica de propósito sem resolver,
+  senão a substituição de template (`substituteTemplate`) nunca acharia o
+  nome pra trocar pelo argumento concreto.
 
 ### Fase 15 — Laravel: dados de Model mais ricos
 

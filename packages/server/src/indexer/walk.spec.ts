@@ -841,3 +841,85 @@ describe("walk", () => {
     });
   });
 });
+
+describe("walk — type guards (Fase 14)", () => {
+  it("narrows a variable inside `if ($x instanceof Foo)`, scoped to the body's own range", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nnamespace App;\nif ($x instanceof Post) {\n  $x->title;\n}\n");
+    const { typeGuards } = walk(ast);
+
+    expect(typeGuards).toHaveLength(1);
+    expect(typeGuards[0]?.variableName).toBe("x");
+    expect(typeGuards[0]?.type).toEqual({ kind: "class", name: "App\\Post" });
+    // line 2 (0-based) is the body's own "{", line 4 is its closing "}".
+    expect(typeGuards[0]?.range).toEqual({ start: { line: 2, character: 24 }, end: { line: 4, character: 1 } });
+  });
+
+  it("narrows via is_string()/is_int()/etc., mapping the callee name to a scalar type", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nif (is_string($x)) {}\nif (is_int($y)) {}\n");
+    const { typeGuards } = walk(ast);
+
+    expect(typeGuards.find((g) => g.variableName === "x")?.type).toEqual({ kind: "scalar", name: "string" });
+    expect(typeGuards.find((g) => g.variableName === "y")?.type).toEqual({ kind: "scalar", name: "int" });
+  });
+
+  it("collects guards from both sides of a `&&`, but not a `||`", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nif ($x instanceof Foo && $y instanceof Bar) {}\nif ($a instanceof Foo || $b instanceof Bar) {}\n");
+    const { typeGuards } = walk(ast);
+
+    expect(typeGuards.some((g) => g.variableName === "x")).toBe(true);
+    expect(typeGuards.some((g) => g.variableName === "y")).toBe(true);
+    expect(typeGuards.some((g) => g.variableName === "a" || g.variableName === "b")).toBe(false);
+  });
+
+  it("doesn't guard a receiver that isn't a plain variable, or a call with more than one argument", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nif ($this->x instanceof Foo) {}\nif (is_a($x, $y)) {}\n");
+    const { typeGuards } = walk(ast);
+    expect(typeGuards).toEqual([]);
+  });
+
+  it("records the guard's own containerClassName, same as any other reference", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass C {\n  public function f($x) {\n    if ($x instanceof Foo) {}\n  }\n}\n");
+    const { typeGuards } = walk(ast);
+    expect(typeGuards[0]?.containerClassName).toBe("C");
+  });
+});
+
+describe("walk — generics/templates (Fase 14)", () => {
+  it("resolves a bare class name inside a docblock's <...> generic against this file's own namespace", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nnamespace App\\Models;\nclass Comment {}\nclass Post {\n  /** @return Collection<Comment> */\n  public function comments() {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const comments = symbols.find((s) => s.name === "comments");
+    expect(comments?.returnType).toEqual({
+      kind: "generic",
+      base: "App\\Models\\Collection",
+      typeArguments: [{ kind: "class", name: "App\\Models\\Comment" }],
+    });
+  });
+
+  it("does NOT resolve a bare name that matches one of the container class's own @template parameters", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nnamespace App\\Support;\n/**\n * @template T\n */\nclass Box {\n  /** @return T */\n  public function unwrap() {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const box = symbols.find((s) => s.name === "Box");
+    const unwrap = symbols.find((s) => s.name === "unwrap");
+    expect(box?.docBlock?.templates).toEqual([{ name: "T", bound: undefined }]);
+    // "T" stays bare — resolving it to "App\Support\T" would break substituteTemplate's name match.
+    expect(unwrap?.returnType).toEqual({ kind: "class", name: "T" });
+  });
+
+  it("also resolves a bare class name in a plain (non-generic) @return/@param, closing the same gap for the common case", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nnamespace App\\Models;\nclass Comment {}\nclass Post {\n  /**\n   * @param Comment $c\n   * @return Comment\n   */\n  public function addComment($c) {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+    const addComment = symbols.find((s) => s.name === "addComment");
+    expect(addComment?.returnType).toEqual({ kind: "class", name: "App\\Models\\Comment" });
+    expect(addComment?.parameters?.[0]?.type).toEqual({ kind: "class", name: "App\\Models\\Comment" });
+  });
+});

@@ -14,6 +14,8 @@ export type PhpType =
   | { kind: "scalar"; name: ScalarTypeName }
   | { kind: "class"; name: string }
   | { kind: "array"; itemType?: PhpType; keyType?: PhpType }
+  /** Fase 14 — `Base<Arg1, Arg2>` for anything that isn't `array<K,V>` (that stays its own `array` kind, unchanged) — e.g. `Collection<Post>`. Doesn't model what `base` *is*, same philosophy as not stubbing Eloquent's Collection in Fase 11. */
+  | { kind: "generic"; base: string; typeArguments: PhpType[] }
   | { kind: "union"; types: PhpType[] }
   | { kind: "intersection"; types: PhpType[] }
   | { kind: "nullable"; inner: PhpType }
@@ -65,11 +67,38 @@ function parseBase(raw: string): PhpType {
     return { kind: "array", itemType: parseBase(raw.slice(0, -2)) };
   }
 
-  const generic = /^array<(.+)>$/i.exec(raw);
-  if (generic) {
-    const params = splitTopLevel(generic[1], ",").map((s) => s.trim());
+  const arrayGeneric = /^array<(.+)>$/i.exec(raw);
+  if (arrayGeneric) {
+    const params = splitTopLevel(arrayGeneric[1], ",").map((s) => s.trim());
     if (params.length >= 2) return { kind: "array", keyType: parseType(params[0]), itemType: parseType(params[1]) };
     return { kind: "array", itemType: parseType(params[0]) };
+  }
+
+  // Fase 14: `key-of<T>`/`value-of<T>` (PHPStan/Psalm convention) resolve
+  // right here at parse time, not into a `PhpType` kind of their own —
+  // they're sugar over whatever `T` structurally is, only resolvable when
+  // `T` is itself written as an array shape (`array<K,V>`/`Foo[]`) right
+  // there; an alias/class-constant that merely *is* an array elsewhere
+  // isn't followed (`mixed` fallback), same kind of cut Fase 10's one-level
+  // `config()` nesting already accepts.
+  const keyOf = /^key-of<(.+)>$/i.exec(raw);
+  if (keyOf) {
+    const inner = parseType(keyOf[1]);
+    return inner.kind === "array" && inner.keyType ? inner.keyType : { kind: "mixed" };
+  }
+  const valueOf = /^value-of<(.+)>$/i.exec(raw);
+  if (valueOf) {
+    const inner = parseType(valueOf[1]);
+    return inner.kind === "array" && inner.itemType ? inner.itemType : { kind: "mixed" };
+  }
+
+  // Fase 14: any other `Base<Arg1, Arg2>` — e.g. `Collection<Post>`. Tried
+  // after `array<...>`/`key-of`/`value-of` specifically, so those keep their
+  // own special-cased shapes instead of falling into a generic `base` string.
+  const generic = /^([\w\\]+)<(.+)>$/.exec(raw);
+  if (generic) {
+    const typeArguments = splitTopLevel(generic[2], ",").map((part) => parseType(part.trim()));
+    return { kind: "generic", base: generic[1].replace(/^\\/, ""), typeArguments };
   }
 
   const lower = raw.toLowerCase();
@@ -147,5 +176,7 @@ export function formatType(type: PhpType): string {
       if (type.keyType && type.itemType) return `array<${formatType(type.keyType)}, ${formatType(type.itemType)}>`;
       if (type.itemType) return `${formatType(type.itemType)}[]`;
       return "array";
+    case "generic":
+      return `${type.base}<${type.typeArguments.map(formatType).join(", ")}>`;
   }
 }

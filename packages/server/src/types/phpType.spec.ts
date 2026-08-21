@@ -75,6 +75,26 @@ describe("parseType", () => {
     });
   });
 
+  it("Fase 14: parses a non-array generic (Base<Arg1, Arg2>), without modeling what the base type is", () => {
+    expect(parseType("Collection<Post>")).toEqual({ kind: "generic", base: "Collection", typeArguments: [{ kind: "class", name: "Post" }] });
+    expect(parseType("\\App\\Support\\Map<string, int>")).toEqual({
+      kind: "generic",
+      base: "App\\Support\\Map",
+      typeArguments: [{ kind: "scalar", name: "string" }, { kind: "scalar", name: "int" }],
+    });
+  });
+
+  it("Fase 14: resolves key-of<T>/value-of<T> against an array shape written right there", () => {
+    expect(parseType("value-of<array<int, string>>")).toEqual({ kind: "scalar", name: "string" });
+    expect(parseType("key-of<array<int, string>>")).toEqual({ kind: "scalar", name: "int" });
+    expect(parseType("value-of<Post[]>")).toEqual({ kind: "class", name: "Post" });
+  });
+
+  it("Fase 14: key-of/value-of fall back to mixed when the argument isn't an array shape", () => {
+    expect(parseType("value-of<Post>")).toEqual({ kind: "mixed" });
+    expect(parseType("key-of<Post>")).toEqual({ kind: "mixed" });
+  });
+
   it("does not split a union/intersection separator that's inside a generic array's params", () => {
     // a contrived but valid case: the array's own generic params shouldn't be
     // mistaken for a top-level union just because of the comma inside `<...>`
@@ -99,6 +119,7 @@ describe("formatType", () => {
     "array",
     "string[]",
     "array<int, string>",
+    "Collection<Post>",
   ];
 
   it.each(cases)("round-trips %s", (raw) => {

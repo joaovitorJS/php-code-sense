@@ -18,7 +18,30 @@ function resolveSelfStatic(type: PhpType, concreteClassName: string): PhpType {
       keyType: type.keyType && resolveSelfStatic(type.keyType, concreteClassName),
     };
   }
+  // Fase 14: `Collection<static>` etc. — same recursion `array.itemType`/`keyType` already gets.
+  if (type.kind === "generic") {
+    return { kind: "generic", base: type.base, typeArguments: type.typeArguments.map((arg) => resolveSelfStatic(arg, concreteClassName)) };
+  }
   return type;
+}
+
+/**
+ * Fase 14: when a real declared method/property's return/property type is
+ * bare `{kind: "class", name: X}` and `X` names one of the container
+ * class's own `@template` parameters, substitutes the caller-supplied
+ * concrete argument (by position — `receiverTypeArguments[i]` for the i-th
+ * `@template`) instead of leaving `X` to be treated as an actual (and
+ * non-existent) class named e.g. `"T"`. A single `@template` — by far the
+ * common case — is handled directly; multiple ones work too as long as the
+ * declared order matches the argument order (no name-based remapping
+ * beyond that). No-op when there's no matching template or no argument
+ * supplied for its position — `type` passes through unchanged, same as
+ * today for any other bare class name.
+ */
+function substituteTemplate(type: PhpType, templates: readonly { name: string }[] | undefined, typeArguments: readonly PhpType[]): PhpType {
+  if (type.kind !== "class" || !templates) return type;
+  const index = templates.findIndex((template) => template.name === type.name);
+  return index !== -1 && typeArguments[index] ? typeArguments[index] : type;
 }
 
 /** `new Post()` — the expression's type is simply the resolved class itself. */
@@ -101,20 +124,23 @@ export function findMethodReturnType(
   methodName: string,
   plugins: readonly FrameworkPlugin[] = [],
   pluginContext?: PluginContext,
+  receiverTypeArguments: readonly PhpType[] = [],
 ): PhpType | undefined {
   const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, fqn);
   if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, fqn, methodName, "method");
 
-  const method = targetFile.symbols.find(
-    (symbol) => symbol.kind === "method" && symbol.containerName === containerShortName && symbol.name === methodName,
-  );
-  if (method?.returnType) return resolveSelfStatic(method.returnType, fqn);
-
   const containerSymbol = targetFile.symbols.find(
     (symbol) => !symbol.containerName && symbol.name === containerShortName,
   );
+  const templates = containerSymbol?.docBlock?.templates;
+
+  const method = targetFile.symbols.find(
+    (symbol) => symbol.kind === "method" && symbol.containerName === containerShortName && symbol.name === methodName,
+  );
+  if (method?.returnType) return resolveSelfStatic(substituteTemplate(method.returnType, templates, receiverTypeArguments), fqn);
+
   const magicMethod = containerSymbol?.docBlock?.methods.find((m) => m.name === methodName);
-  if (magicMethod) return resolveSelfStatic(parseType(magicMethod.returnType), fqn);
+  if (magicMethod) return resolveSelfStatic(substituteTemplate(parseType(magicMethod.returnType), templates, receiverTypeArguments), fqn);
 
   return resolveVirtualMemberType(plugins, pluginContext, fqn, methodName, "method");
 }
@@ -132,20 +158,23 @@ export function findPropertyType(
   propertyName: string,
   plugins: readonly FrameworkPlugin[] = [],
   pluginContext?: PluginContext,
+  receiverTypeArguments: readonly PhpType[] = [],
 ): PhpType | undefined {
   const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, fqn);
   if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, fqn, propertyName, "property");
 
-  const property = targetFile.symbols.find(
-    (symbol) => symbol.kind === "property" && symbol.containerName === containerShortName && symbol.name === propertyName,
-  );
-  if (property?.propertyType) return property.propertyType;
-
   const containerSymbol = targetFile.symbols.find(
     (symbol) => !symbol.containerName && symbol.name === containerShortName,
   );
+  const templates = containerSymbol?.docBlock?.templates;
+
+  const property = targetFile.symbols.find(
+    (symbol) => symbol.kind === "property" && symbol.containerName === containerShortName && symbol.name === propertyName,
+  );
+  if (property?.propertyType) return substituteTemplate(property.propertyType, templates, receiverTypeArguments);
+
   const magicProperty = containerSymbol?.docBlock?.properties.find((p) => p.name === `$${propertyName}`);
-  if (magicProperty) return parseType(magicProperty.type);
+  if (magicProperty) return substituteTemplate(parseType(magicProperty.type), templates, receiverTypeArguments);
 
   return resolveVirtualMemberType(plugins, pluginContext, fqn, propertyName, "property");
 }

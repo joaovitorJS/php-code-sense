@@ -2,7 +2,7 @@ import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { Position } from "vscode-languageserver/node";
 import type { AssignmentSource } from "../indexer/walk";
 import { resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
-import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
+import { isPositionInRange, type FileIndex, type SymbolIndex } from "../indexer/symbolIndex";
 import { findMethodReturnType, findPropertyType, inferFunctionCallType, inferNewExpressionType, inferStaticMethodCallType } from "./inference";
 import type { PhpType } from "./phpType";
 
@@ -10,8 +10,23 @@ function isBeforeOrAt(a: Position, b: Position): boolean {
   return a.line < b.line || (a.line === b.line && a.character <= b.character);
 }
 
+/** Linear offset, big enough that no realistic line has more characters than this — lets "which candidate starts later" reduce to plain subtraction (same technique `signatureHelp.ts` already uses for call-site ranges). */
+function linearOffset(position: Position): number {
+  return position.line * 1_000_000 + position.character;
+}
+
 function classFqnOf(type: PhpType | undefined): string | undefined {
-  return type?.kind === "class" ? type.name : undefined;
+  if (type?.kind === "class") return type.name;
+  // Fase 14: `Collection<Post>` chains the same way `Foo[]` already does —
+  // the "class" side of a generic is its `base`, regardless of what its
+  // type arguments are (those get threaded through separately, see
+  // `genericTypeArguments` below).
+  if (type?.kind === "generic") return type.base;
+  return undefined;
+}
+
+function genericTypeArguments(type: PhpType | undefined): readonly PhpType[] {
+  return type?.kind === "generic" ? type.typeArguments : [];
 }
 
 /** Whether some registered plugin recognizes `methodName` as "collapses an array/collection-typed receiver to one of its elements" (e.g. Eloquent's `Collection::first()`) — the core only knows arrays might have plugin-defined methods like this, never which names those are. */
@@ -80,7 +95,9 @@ function resolveAssignmentSource(
         return onType.itemType;
       }
       const fqn = classFqnOf(onType);
-      return fqn ? findMethodReturnType(symbolIndex, crossFileIndex, fqn, source.methodName, plugins, pluginContext) : undefined;
+      return fqn
+        ? findMethodReturnType(symbolIndex, crossFileIndex, fqn, source.methodName, plugins, pluginContext, genericTypeArguments(onType))
+        : undefined;
     }
     case "propertyAccess": {
       const onType = resolveAssignmentSource(
@@ -95,7 +112,9 @@ function resolveAssignmentSource(
         pluginContext,
       );
       const fqn = classFqnOf(onType);
-      return fqn ? findPropertyType(symbolIndex, crossFileIndex, fqn, source.propertyName, plugins, pluginContext) : undefined;
+      return fqn
+        ? findPropertyType(symbolIndex, crossFileIndex, fqn, source.propertyName, plugins, pluginContext, genericTypeArguments(onType))
+        : undefined;
     }
     case "arrayAccess": {
       const onType = resolveAssignmentSource(
@@ -119,10 +138,20 @@ function resolveAssignmentSource(
 /**
  * Fase 3.8: "what type does `$variableName` have right before `position`" —
  * the simplest possible flow analysis, last-assignment-wins in textual order,
- * same file only. No branch/loop-aware merging (an `if`/`else` assigning two
- * different types picks whichever one is textually last) — that refinement is
- * for later; "básica" propagation just needs assignments to chain correctly:
- * `$x = new Post(); $y = $x;` should say `$y` is a `Post` too.
+ * same file only. No general branch/loop-aware merging (an `if`/`else`
+ * assigning two different types picks whichever one is textually last).
+ *
+ * Fase 14 adds exactly one branch-aware refinement, additively: a type guard
+ * (`if ($x instanceof Foo)`/`is_string($x)`, `walk.ts`'s `TypeGuardEntry`) is
+ * just another candidate alongside real assignments — its "start" is the
+ * `if` body's own opening, and it only counts while `position` is actually
+ * inside that body's range. Picking the candidate that starts *latest* (same
+ * rule as before, just applied to a combined list) naturally lets a real
+ * assignment *inside* the narrowed block override the guard, since its start
+ * is later in the file — no separate "does this shadow the guard" check
+ * needed. Only the `if`'s own true-branch narrows; `else`, negation, and a
+ * guard "leaking" past the block on an early `return`/`throw` are all out of
+ * scope (see README Fase 14).
  */
 export function inferVariableTypeAtPosition(
   symbolIndex: SymbolIndex,
@@ -137,24 +166,31 @@ export function inferVariableTypeAtPosition(
 ): PhpType | undefined {
   if (depth > MAX_DEPTH) return undefined;
 
-  const priorAssignments = fileIndex.assignments
+  const assignmentCandidates = fileIndex.assignments
     .filter((assignment) => assignment.variableName === variableName && isBeforeOrAt(assignment.range.end, position))
-    .sort((a, b) => a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character);
+    .map((assignment) => ({
+      start: assignment.range.end,
+      resolve: (): PhpType | undefined =>
+        resolveAssignmentSource(
+          symbolIndex,
+          crossFileIndex,
+          fileIndex,
+          assignment.source,
+          assignment.containerClassName ?? containerClassName,
+          assignment.range.start,
+          depth,
+          plugins,
+          pluginContext,
+        ),
+    }));
 
-  const latest = priorAssignments[priorAssignments.length - 1];
-  if (!latest) return undefined;
+  const guardCandidates = fileIndex.typeGuards
+    .filter((guard) => guard.variableName === variableName && isPositionInRange(position, guard.range))
+    .map((guard) => ({ start: guard.range.start, resolve: (): PhpType | undefined => guard.type }));
 
-  return resolveAssignmentSource(
-    symbolIndex,
-    crossFileIndex,
-    fileIndex,
-    latest.source,
-    latest.containerClassName ?? containerClassName,
-    latest.range.start,
-    depth,
-    plugins,
-    pluginContext,
-  );
+  const latest = [...assignmentCandidates, ...guardCandidates].sort((a, b) => linearOffset(a.start) - linearOffset(b.start)).pop();
+
+  return latest?.resolve();
 }
 
 /**

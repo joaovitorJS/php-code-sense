@@ -3,8 +3,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { FileIndex } from "../indexer/symbolIndex";
 
-/** Bumped whenever the shape of `CacheEntry`/`FileIndex` changes — a stored file whose version doesn't match is discarded wholesale, never migrated partially. */
-export const CACHE_FORMAT_VERSION = 1;
+/** Bumped whenever the shape of `CacheEntry`/`FileIndex` changes — a stored file whose version doesn't match is discarded wholesale, never migrated partially. Fase 14: bumped for `FileIndex.typeGuards`. */
+export const CACHE_FORMAT_VERSION = 2;
 
 export interface CacheEntry {
   size: number;

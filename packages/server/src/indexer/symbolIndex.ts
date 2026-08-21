@@ -1,7 +1,7 @@
 import type { Program } from "php-parser";
 import type { Position, Range } from "vscode-languageserver/node";
 import type { ParsedDocument } from "../parser/parseDocument";
-import { walk, type AssignmentEntry, type CallSiteEntry, type ImportEntry, type IndexedSymbol, type ReferenceEntry, type SymbolKind } from "./walk";
+import { walk, type AssignmentEntry, type CallSiteEntry, type ImportEntry, type IndexedSymbol, type ReferenceEntry, type SymbolKind, type TypeGuardEntry } from "./walk";
 
 export interface FileIndex {
   uri: string;
@@ -12,6 +12,7 @@ export interface FileIndex {
   imports: ImportEntry[];
   assignments: AssignmentEntry[];
   callSites: CallSiteEntry[];
+  typeGuards: TypeGuardEntry[];
 }
 
 /** What's under the cursor: a name to resolve, whether it came from a reference or a declaration itself. */
@@ -42,7 +43,7 @@ export class SymbolIndex {
   private readonly files = new Map<string, FileIndex>();
 
   indexDocument(parsed: ParsedDocument): FileIndex {
-    const { symbols, references, namespace, imports, assignments, callSites } = walk(parsed.ast);
+    const { symbols, references, namespace, imports, assignments, callSites, typeGuards } = walk(parsed.ast);
     const fileIndex: FileIndex = {
       uri: parsed.uri,
       symbols,
@@ -52,6 +53,7 @@ export class SymbolIndex {
       imports,
       assignments,
       callSites,
+      typeGuards,
     };
     this.files.set(parsed.uri, fileIndex);
     return fileIndex;

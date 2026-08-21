@@ -17,6 +17,12 @@ export interface DocPropertyTag {
   variant: "property" | "property-read" | "property-write";
 }
 
+/** Fase 14 — `@template T` (optionally `@template T of Bound`, PHPStan/Psalm convention — real code already uses this, see `fixtures/real-world/bookstack`). `bound` is only parsed, never checked/enforced. */
+export interface DocTemplateTag {
+  name: string;
+  bound?: string;
+}
+
 export interface DocMethodTag {
   name: string;
   returnType: string;
@@ -34,6 +40,8 @@ export interface DocBlock {
   methods: DocMethodTag[];
   /** Fase 12 — every `@see` tag, in source order. */
   see: DocSeeTag[];
+  /** Fase 14 — every `@template` tag a class/interface/trait declares, in source order. */
+  templates: DocTemplateTag[];
 }
 
 // One type "word": optional `?` nullable prefix, a name (namespaced via `\`), an
@@ -52,6 +60,7 @@ const METHOD_RE = new RegExp(`^@method\\s+(static\\s+)?(${TYPE_EXPR})\\s+(\\w+)\
 // method suffix (if any) is matched but discarded, same as `firstArgumentClassName`
 // discards a relation's method name elsewhere in the project.
 const SEE_RE = /^@see\s+([\w\\]+)(?:::\w+(?:\(\))?)?/;
+const TEMPLATE_RE = new RegExp(`^@template\\s+(\\w+)(?:\\s+of\\s+(${TYPE_EXPR}))?`);
 
 function stripDelimiters(raw: string): string[] {
   return raw
@@ -77,7 +86,7 @@ function stripDelimiters(raw: string): string[] {
  * the target text's real column in the original source line.
  */
 export function parseDocBlock(raw: string, startLine?: number): DocBlock {
-  const doc: DocBlock = { params: [], properties: [], methods: [], see: [] };
+  const doc: DocBlock = { params: [], properties: [], methods: [], see: [], templates: [] };
   const strippedLines = stripDelimiters(raw);
   const rawLines = raw.split("\n");
 
@@ -123,6 +132,12 @@ export function parseDocBlock(raw: string, startLine?: number): DocBlock {
           ? { start: { line: startLine + index, character }, end: { line: startLine + index, character: character + target.length } }
           : undefined;
       doc.see.push({ target, range });
+      continue;
+    }
+
+    const template = TEMPLATE_RE.exec(line);
+    if (template) {
+      doc.templates.push({ name: template[1], bound: template[2] });
     }
   }
 

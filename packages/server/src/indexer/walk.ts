@@ -183,6 +183,20 @@ export interface AssignmentEntry {
   source: AssignmentSource;
 }
 
+/**
+ * Fase 14: a type narrowed inside an `if ($x instanceof Foo)`/`if (is_string($x))`
+ * block's own body — `range` is that body's span, so a position query only
+ * picks this up while actually inside it. Just another candidate
+ * `inferVariableTypeAtPosition` (3.8) weighs alongside real assignments, not
+ * a separate mechanism — see `propagation.ts`.
+ */
+export interface TypeGuardEntry {
+  variableName: string;
+  type: PhpType;
+  range: Range;
+  containerClassName?: string;
+}
+
 export interface WalkResult {
   symbols: IndexedSymbol[];
   references: ReferenceEntry[];
@@ -190,6 +204,7 @@ export interface WalkResult {
   imports: ImportEntry[];
   assignments: AssignmentEntry[];
   callSites: CallSiteEntry[];
+  typeGuards: TypeGuardEntry[];
 }
 
 // php-parser's own types.d.ts is imprecise for some fields (e.g. Class.extends
@@ -321,12 +336,20 @@ export function walk(program: Program): WalkResult {
   const callSites: CallSiteEntry[] = [];
   const imports: ImportEntry[] = [];
   const assignments: AssignmentEntry[] = [];
+  const typeGuards: TypeGuardEntry[] = [];
   let namespace: string | undefined;
   // Tracks the class/interface/trait/enum we're lexically inside, independent of
   // `containerName` (which tracks a *declared symbol's* owner, e.g. a method's
   // class) — needed so a reference deep inside a method body can still resolve
   // `self`/`static`/`parent` against the right enclosing type (Fase 3.2).
   let currentClassName: string | undefined;
+  // Fase 14: the enclosing class/interface/trait's own `@template` names (if
+  // any) — a bare `@return T` inside one of its methods must NOT be resolved
+  // to a FQN like any other bare class name would be (`resolveDocClassNames`),
+  // since `T` here names a template parameter, not a real class; the
+  // container's own docblock is already parsed by the time its body (where
+  // its methods live) is visited, so this is available in time.
+  let currentClassTemplateNames: ReadonlySet<string> = new Set();
   // Accumulates `use Trait1, Trait2 { ... }` data while inside a class/trait/enum
   // body, applied to that classlike's own symbol once its body finishes (Fase 3.9)
   // — `traituse` is a body statement, so this can't be known at push-time like
@@ -375,13 +398,48 @@ export function walk(program: Program): WalkResult {
     return nullableFlag === true ? { kind: "nullable", inner: base } : base;
   }
 
+  // Fase 14: a docblock's raw type text (`@param`/`@return`/`@var`) never
+  // used to be resolved against *this file's* namespace/imports at all —
+  // a bare `@return Post` (no `\`, relying on "same namespace as this
+  // file", exactly how any other reference resolves) silently produced a
+  // `{kind: "class", name: "Post"}` that could never match the real,
+  // namespaced FQN. Harmless as long as nothing chained through it, but
+  // generics/templates need to: `@return MyCollection<Post>`'s own `base`
+  // *and* its `Post` type argument both have to resolve for
+  // `MyCollection<Post>->first()` to land on the real `Post` class instead
+  // of a dead-end bare name — so this resolves every class name found
+  // anywhere in the parsed type, not just a generic's `base`.
+  function resolveDocClassNames(type: PhpType): PhpType {
+    if (type.kind === "class") {
+      return currentClassTemplateNames.has(type.name) ? type : { kind: "class", name: resolveBareNameFqn({ namespace, imports }, type.name) };
+    }
+    if (type.kind === "generic") {
+      return { kind: "generic", base: resolveBareNameFqn({ namespace, imports }, type.base), typeArguments: type.typeArguments.map(resolveDocClassNames) };
+    }
+    if (type.kind === "array" && (type.itemType || type.keyType)) {
+      return {
+        kind: "array",
+        itemType: type.itemType && resolveDocClassNames(type.itemType),
+        keyType: type.keyType && resolveDocClassNames(type.keyType),
+      };
+    }
+    if (type.kind === "nullable") return { kind: "nullable", inner: resolveDocClassNames(type.inner) };
+    if (type.kind === "union") return { kind: "union", types: type.types.map(resolveDocClassNames) };
+    if (type.kind === "intersection") return { kind: "intersection", types: type.types.map(resolveDocClassNames) };
+    return type;
+  }
+
+  function parseDocType(raw: string): PhpType {
+    return resolveDocClassNames(parseType(raw));
+  }
+
   function parametersOf(node: AnyNode, docBlock: DocBlock | undefined): TypedParameter[] | undefined {
     if (!Array.isArray(node.arguments)) return undefined;
     return node.arguments.filter(isNode).map((param): TypedParameter => {
       const info = nameOf(param.name, param);
       const paramName = info?.name ?? "?";
       const fromDoc = docBlock?.params.find((p) => p.name === `$${paramName}`);
-      const type = nativeTypeOf(param.type, param.nullable) ?? (fromDoc ? parseType(fromDoc.type) : undefined);
+      const type = nativeTypeOf(param.type, param.nullable) ?? (fromDoc ? parseDocType(fromDoc.type) : undefined);
       return { name: paramName, type };
     });
   }
@@ -399,8 +457,10 @@ export function walk(program: Program): WalkResult {
   function visitClassLikeBody(classSymbol: IndexedSymbol | undefined, body: unknown, className: string | undefined): void {
     const previousClassName = currentClassName;
     const previousTraitCollector = traitCollector;
+    const previousTemplateNames = currentClassTemplateNames;
     currentClassName = className;
     traitCollector = { names: [], aliases: [], exclusions: [] };
+    currentClassTemplateNames = new Set(classSymbol?.docBlock?.templates.map((t) => t.name));
 
     visitChildren(body, className);
 
@@ -410,6 +470,7 @@ export function walk(program: Program): WalkResult {
 
     traitCollector = previousTraitCollector;
     currentClassName = previousClassName;
+    currentClassTemplateNames = previousTemplateNames;
   }
 
   function visitClass(node: AnyNode): void {
@@ -575,7 +636,7 @@ export function walk(program: Program): WalkResult {
         modifiers: kind === "method" ? extractModifiers(node) : undefined,
         docBlock,
         parameters: parametersOf(node, docBlock),
-        returnType: nativeTypeOf(node.type, node.nullable) ?? (docBlock?.returnType ? parseType(docBlock.returnType) : undefined),
+        returnType: nativeTypeOf(node.type, node.nullable) ?? (docBlock?.returnType ? parseDocType(docBlock.returnType) : undefined),
         returnExpression: soleReturnExpression(node.body),
       });
     }
@@ -607,7 +668,7 @@ export function walk(program: Program): WalkResult {
       const ownModifiers = extractModifiers(node);
       const modifiers =
         statementModifiers || ownModifiers ? { ...statementModifiers, ...ownModifiers } : undefined;
-      const propertyType = nativeTypeOf(node.type, node.nullable) ?? (docBlock?.varType ? parseType(docBlock.varType) : undefined);
+      const propertyType = nativeTypeOf(node.type, node.nullable) ?? (docBlock?.varType ? parseDocType(docBlock.varType) : undefined);
       symbols.push({
         name: info.name,
         kind: "property",
@@ -842,6 +903,79 @@ export function walk(program: Program): WalkResult {
     }
   }
 
+  // Fase 14: `is_string($x)`/`is_int($x)`/etc. — recognized purely by callee
+  // name + a single plain-variable argument, same restriction `visitMethodCall`/
+  // `ReferenceEntry.receiverVariableName` already accept elsewhere (a
+  // chained/complex expression isn't narrowed).
+  const IS_FUNCTION_GUARD_TYPES: Record<string, PhpType> = {
+    is_string: { kind: "scalar", name: "string" },
+    is_int: { kind: "scalar", name: "int" },
+    is_integer: { kind: "scalar", name: "int" },
+    is_long: { kind: "scalar", name: "int" },
+    is_float: { kind: "scalar", name: "float" },
+    is_double: { kind: "scalar", name: "float" },
+    is_bool: { kind: "scalar", name: "bool" },
+    is_array: { kind: "array" },
+    is_object: { kind: "scalar", name: "object" },
+    is_callable: { kind: "scalar", name: "callable" },
+    is_null: { kind: "scalar", name: "null" },
+  };
+
+  /**
+   * Fase 14: the type guard(s) an `if` condition's test expression proves,
+   * if any — `$var instanceof Foo` and `is_string($var)`-style calls
+   * (against a single plain `$variable` argument, same restriction as
+   * everywhere else a receiver/argument needs to be a bare variable), and
+   * `&&` recursed into both sides (both must hold for the body to run, so
+   * both narrow). `||` is deliberately NOT recursed into — it proves
+   * nothing about either side individually holding inside the body.
+   */
+  function collectTypeGuards(node: unknown): Array<{ variableName: string; type: PhpType }> {
+    if (!isNode(node)) return [];
+
+    if (node.kind === "bin" && node.type === "&&") {
+      return [...collectTypeGuards(node.left), ...collectTypeGuards(node.right)];
+    }
+
+    if (node.kind === "bin" && node.type === "instanceof") {
+      const left = node.left;
+      const right = node.right;
+      if (isNode(left) && left.kind === "variable" && typeof left.name === "string" && isNode(right) && right.kind === "name" && typeof right.name === "string") {
+        return [{ variableName: left.name, type: { kind: "class", name: resolveBareNameFqn({ namespace, imports }, right.name) } }];
+      }
+      return [];
+    }
+
+    if (node.kind === "call") {
+      const callee = node.what;
+      const args = node.arguments;
+      if (isNode(callee) && callee.kind === "name" && typeof callee.name === "string" && Array.isArray(args) && args.length === 1) {
+        const guardType = IS_FUNCTION_GUARD_TYPES[callee.name];
+        const arg = args[0];
+        if (guardType && isNode(arg) && arg.kind === "variable" && typeof arg.name === "string") {
+          return [{ variableName: arg.name, type: guardType }];
+        }
+      }
+    }
+
+    return [];
+  }
+
+  function visitIf(node: AnyNode, containerName: string | undefined): void {
+    const guards = collectTypeGuards(node.test);
+    const body = node.body;
+    if (guards.length > 0 && isNode(body) && body.loc) {
+      const range = toRange(body.loc);
+      for (const guard of guards) {
+        typeGuards.push({ variableName: guard.variableName, type: guard.type, range, containerClassName: currentClassName });
+      }
+    }
+
+    visitNode(node.test, containerName);
+    visitNode(node.body, containerName);
+    visitNode(node.alternate, containerName);
+  }
+
   function visitAssign(node: AnyNode, containerName: string | undefined): void {
     const left = node.left;
     if (isNode(left) && left.kind === "variable" && typeof left.name === "string" && node.loc && left.loc) {
@@ -1006,6 +1140,9 @@ export function walk(program: Program): WalkResult {
       case "call":
         visitCall(node, containerName);
         return;
+      case "if":
+        visitIf(node, containerName);
+        return;
       case "new":
         visitNew(node, containerName);
         return;
@@ -1033,5 +1170,5 @@ export function walk(program: Program): WalkResult {
   }
 
   visitNode(program, undefined);
-  return { symbols, references, namespace, imports, assignments, callSites };
+  return { symbols, references, namespace, imports, assignments, callSites, typeGuards };
 }
