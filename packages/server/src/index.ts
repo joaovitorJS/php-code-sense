@@ -38,6 +38,7 @@ import { createFormattingHandler } from "./providers/formatting";
 import { createFoldingRangeHandler } from "./providers/foldingRange";
 import { createTypeDefinitionHandler } from "./providers/typeDefinition";
 import { createDeclarationHandler } from "./providers/declaration";
+import { createPrepareTypeHierarchyHandler, createSubtypesHandler, createSupertypesHandler } from "./providers/typeHierarchy";
 import { loadPhpCoreStubs } from "./stubs/phpCoreStubs";
 import { resolveStubsRoot } from "./stubs/resolveStubsRoot";
 import { getRegisteredPlugins } from "./pluginRegistry";
@@ -120,6 +121,7 @@ export function startServer(): void {
         foldingRangeProvider: true,
         typeDefinitionProvider: true,
         declarationProvider: true,
+        typeHierarchyProvider: true,
       },
     };
   });
@@ -355,6 +357,13 @@ export function startServer(): void {
     const { plugins, pluginContext } = activePlugins();
     return createInlayHintHandler(symbolIndex, crossFileIndex, plugins, pluginContext)(params);
   });
+  connection.languages.typeHierarchy.onPrepare((params) =>
+    createPrepareTypeHierarchyHandler(symbolIndex, crossFileIndex)(params),
+  );
+  connection.languages.typeHierarchy.onSupertypes((params) =>
+    createSupertypesHandler(symbolIndex, crossFileIndex)(params),
+  );
+  connection.languages.typeHierarchy.onSubtypes((params) => createSubtypesHandler(symbolIndex)(params));
   connection.onSelectionRanges((params) =>
     createSelectionRangeHandler(getDocumentText)(params),
   );

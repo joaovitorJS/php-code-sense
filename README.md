@@ -936,7 +936,7 @@ genérico, sem nenhum conhecimento de framework).
       não pra declaração do próprio símbolo (`textDocument/typeDefinition`)
 - [x] **17.5** Go to Declaration — navegar pra declaração inicial de um
       símbolo (`textDocument/declaration`)
-- [ ] **17.6** Type Hierarchy — expor como feature LSP própria
+- [x] **17.6** Type Hierarchy — expor como feature LSP própria
       (`textDocument/prepareTypeHierarchy` + supertypes/subtypes),
       reaproveitando o `getAllMembers`/ancestor-walk que `hierarchy.ts` já
       calcula internamente pra outros providers
@@ -1047,6 +1047,27 @@ nenhuma atribuição indexada pra saltar — `TypedParameter` (Fase 3.7) não
 guarda o range do próprio token na assinatura, e adicionar isso pediria
 uma captura nova no indexador (mesma classe de decisão já tomada na Fase
 17.4 pra acesso a propriedade).
+
+**Achados (17.6):** reaproveitou bastante coisa, mas nada serviu pronto.
+`implementation.ts` (Fase 12) já varria o workspace inteiro procurando
+"toda classlike descendente de X" — só que via `isSameOrDescendantOf`, que
+anda a árvore inteira (qualquer profundidade); `supertypes`/`subtypes` da
+LSP querem só o nível DIRETO, então o padrão de varredura foi reaproveitado
+mas com um predicado novo. `hierarchy.ts`'s `visit()` (usada por
+`getAllMembers`/`isSameOrDescendantOf`) já mostrava o jeito certo de
+resolver uma FQN de ancestral pro seu símbolo declarante —
+`crossFileIndex.findDeclarationUri` (faz PSR-4 sob demanda se o scan eager
+não pegou) + achar o símbolo pelo nome curto — mais robusto que só
+`findSymbolByFqn`, que só acha o que já foi indexado. Traits ficam de fora
+de supertypes/subtypes, mesma razão que `isSameOrDescendantOf` já
+documenta (composição, não herança "é-um"). `TypeHierarchyItem.data`
+(campo livre do protocolo) carrega a FQN resolvida no `prepare`, evitando
+re-resolver posição→FQN em toda chamada de `supertypes`/`subtypes` —
+exatamente pra isso que esse campo existe. Achado de wiring: não é
+`connection.onXxx` como toda outra feature — é
+`connection.languages.typeHierarchy.onPrepare/onSupertypes/onSubtypes`,
+mesmo namespace aninhado que `connection.languages.inlayHint.on(...)` já
+usava.
 
 ---
 
