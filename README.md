@@ -940,14 +940,13 @@ genérico, sem nenhum conhecimento de framework).
       (`textDocument/prepareTypeHierarchy` + supertypes/subtypes),
       reaproveitando o `getAllMembers`/ancestor-walk que `hierarchy.ts` já
       calcula internamente pra outros providers
-- [ ] **17.7** Inline Values / Embedded Languages — avaliar se cabem no
-      escopo do projeto antes de implementar: Inline Values depende de
-      Debug Adapter Protocol (fora do LSP puro que o server implementa
-      hoje), Embedded Languages precisaria de um language service
-      HTML/CSS/JS embutido pro contexto de arquivos Blade
+- [ ] **17.7** ~~Inline Values / Embedded Languages~~ — **descartado**,
+      avaliado e fora de escopo (ver achados abaixo); não vai ser
+      implementado
 
 **Marco:** fecha a lista de features "PHP puro" que o Intelephense oferece
-(free + premium) e que ainda não têm equivalente aqui.
+(free + premium) — 6 de 7 têm equivalente aqui agora; a 7ª foi avaliada e
+descartada deliberadamente, não é uma pendência.
 
 **Achados (17.1):** `rename.ts` já resolvia exatamente a pergunta que um
 highlight precisa — "o que é isso sob o cursor, e quais outras ocorrências
@@ -1068,6 +1067,34 @@ exatamente pra isso que esse campo existe. Achado de wiring: não é
 `connection.languages.typeHierarchy.onPrepare/onSupertypes/onSubtypes`,
 mesmo namespace aninhado que `connection.languages.inlayHint.on(...)` já
 usava.
+
+**Achados (17.7 — descartado):** os dois itens dependem de mecanismos
+completamente fora do domínio de um language server estático, não é falta
+de esforço, é incompatibilidade de escopo/arquitetura:
+- **Inline Values** existe pra mostrar valor de variável inline **durante
+  uma sessão de debug ativa** — quem chama `textDocument/inlineValue` é o
+  próprio VSCode rodando um *Debug Adapter Protocol* (DAP), um protocolo
+  totalmente diferente do LSP. Este projeto não tem (nem pretende ter) um
+  debug adapter — quem faz isso pra PHP é o Xdebug, via extensões como
+  `vscode-php-debug`. Implementar o provider LSP sem um debugger de
+  verdade por trás seria código morto: nada chamaria essa API, e não
+  haveria como testar de ponta a ponta.
+- **Embedded Languages** significa, na prática, reaproveitar os language
+  services de HTML/CSS/JS que o próprio VSCode já embute (mesmo mecanismo
+  do modo HTML nativo dele) pra dar inteligência básica ao HTML/CSS/JS
+  misturado dentro de arquivos PHP/Blade. Fazer isso direito exigiria (1)
+  dependências novas e pesadas (`vscode-html-languageservice` e
+  equivalentes) — contraria a regra do CLAUDE.md de não introduzir
+  dependência pesada sem justificar, já que `php-parser`/o scanner próprio
+  de Blade resolvem o caso que este projeto realmente precisa; e (2) uma
+  arquitetura de "virtual documents" mapeando trechos HTML/CSS/JS pra um
+  sub-serviço separado — mudança estrutural grande, não mais um provider.
+  O projeto é especificamente sobre PHP/Laravel, não sobre virar um
+  language server web genérico.
+
+Com isso, a Fase 17 está encerrada: 6 dos 7 gaps de paridade com o
+Intelephense têm equivalente aqui agora, e o 7º foi avaliado e descartado
+deliberadamente — não é uma pendência em aberto.
 
 ---
 
