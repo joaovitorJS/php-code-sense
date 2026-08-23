@@ -38,6 +38,17 @@ function resolveAncestorFqn(fileIndex: FileIndex, containerSymbol: IndexedSymbol
  * that (e.g. re-aliasing an alias) isn't attempted.
  */
 export function getAllMembers(symbolIndex: SymbolIndex, crossFileIndex: CrossFileIndex, fqn: string): InheritedMember[] {
+  const trimmedFqn = fqn.replace(/^\\/, "");
+  // Bug fix: this recursive walk can span dozens of ancestor files for one
+  // class (e.g. Eloquent's real `Model`, once `vendor/` is indexed) — caching
+  // per FQN turns "every hover/definition/completion into a big hierarchy
+  // recomputes it from scratch" into "computed once per class per session,"
+  // invalidated automatically whenever any file reindexes (`SymbolIndex`'s
+  // own `derivedCache`, not a separate cache this module has to manage).
+  const cacheKey = `getAllMembers:${trimmedFqn}`;
+  const cached = symbolIndex.getCached<InheritedMember[]>(cacheKey);
+  if (cached) return cached;
+
   const seenFqns = new Set<string>();
   const seenMemberKeys = new Set<string>();
   const result: InheritedMember[] = [];
@@ -111,7 +122,8 @@ export function getAllMembers(symbolIndex: SymbolIndex, crossFileIndex: CrossFil
     }
   }
 
-  visit(fqn.replace(/^\\/, ""));
+  visit(trimmedFqn);
+  symbolIndex.setCached(cacheKey, result);
   return result;
 }
 

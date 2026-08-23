@@ -20,6 +20,31 @@ function buildIndex(): SymbolIndex {
 }
 
 describe("SymbolIndex", () => {
+  it("Bug fix: getCached/setCached round-trip a derived-data cache entry", () => {
+    const index = new SymbolIndex();
+    expect(index.getCached("x")).toBeUndefined();
+
+    index.setCached("x", [1, 2, 3]);
+    expect(index.getCached("x")).toEqual([1, 2, 3]);
+  });
+
+  it("Bug fix: reindexing a file only invalidates cache entries keyed by an FQN IT declares, not the whole cache", () => {
+    const index = new SymbolIndex();
+    const postUri = "file:///Post.php";
+    const commentUri = "file:///Comment.php";
+    index.indexDocument(parseDocument(postUri, "<?php\nnamespace App;\nclass Post {}\n"));
+    index.indexDocument(parseDocument(commentUri, "<?php\nnamespace App;\nclass Comment {}\n"));
+
+    index.setCached("getAllMembers:App\\Post", ["post-members"]);
+    index.setCached("getAllMembers:App\\Comment", ["comment-members"]);
+
+    // reindexing Post.php (e.g. the user edited it) must not evict Comment's unrelated cache entry
+    index.indexDocument(parseDocument(postUri, "<?php\nnamespace App;\nclass Post {\n  public function extra() {}\n}\n"));
+
+    expect(index.getCached("getAllMembers:App\\Post")).toBeUndefined();
+    expect(index.getCached("getAllMembers:App\\Comment")).toEqual(["comment-members"]);
+  });
+
   it("finds a declaration by name and kind", () => {
     const index = buildIndex();
     const decl = index.findDeclaration(URI, "bar", "function");

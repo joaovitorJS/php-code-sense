@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createConnection,
@@ -248,11 +248,32 @@ export function startServer(): void {
     if (params.command === REINDEX_COMMAND) await runFullWorkspaceScan();
   });
 
+  // Bug fix: a file under the workspace's own `vendor/` (only ever indexed
+  // at all when `vendorIndexEnabled` is on) is never something the user can
+  // or would want to fix — "diagnostics" on framework source are meaningless
+  // noise, not a feature gap. More importantly, computing them for a large
+  // real vendor file (Eloquent's `Model.php` is 2600+ lines, full of its own
+  // internal method/property references) was measured taking 20+ seconds,
+  // and since the server is single-threaded, that blocked every other
+  // request behind it — exactly what made opening a Go to Definition target
+  // (or even just closing its preview tab, which reindexes it) feel like the
+  // whole extension had frozen.
+  function isVendorFile(uri: string): boolean {
+    let filePath: string;
+    try {
+      filePath = fileURLToPath(uri);
+    } catch {
+      return false;
+    }
+    return relative(crossFileIndex?.getRootPath() ?? "", filePath).split(sep)[0] === "vendor";
+  }
+
   // Fase 7.1/7.2: pushed after every (re)index — not requested by the client,
   // so no capability flag is needed, just `connection.sendDiagnostics`.
   function publishDiagnostics(uri: string): void {
     const fileIndex = symbolIndex.getFileIndex(uri);
     if (!fileIndex) return;
+    if (isVendorFile(uri)) return;
     const { plugins, pluginContext } = activePlugins();
     connection.sendDiagnostics({
       uri,

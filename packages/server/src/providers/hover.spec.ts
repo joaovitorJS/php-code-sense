@@ -64,6 +64,50 @@ describe("createHoverHandler", () => {
     });
   });
 
+  it("Bug fix: hovering a parameter's use shows its declared type as @param, even with no assignment at all", () => {
+    const index = new SymbolIndex();
+    const addressUri = "file:///Address.php";
+    const controllerUri = "file:///AddressController.php";
+
+    index.indexDocument(parseDocument(addressUri, "<?php\nnamespace App\\Models;\nclass Address {}\n"));
+    index.indexDocument(
+      parseDocument(
+        controllerUri,
+        [
+          "<?php",
+          "namespace App\\Http\\Controllers;",
+          "use App\\Models\\Address;",
+          "class AddressController {",
+          "  public function edit(Address $address) {",
+          "    $this->service->authorizeAddress($address);",
+          "  }",
+          "}",
+        ].join("\n"),
+      ),
+    );
+
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const handler = createHoverHandler(index, [], undefined, crossFileIndex);
+
+    // "    $this->service->authorizeAddress($address);" on line 5 — cursor on "$address"
+    const result = handler({ textDocument: { uri: controllerUri }, position: { line: 5, character: 40 } });
+
+    expect(result?.contents).toEqual({ kind: "markdown", value: "```php\n@param App\\Models\\Address $address\n```" });
+  });
+
+  it("Bug fix: hovering an ordinary assigned local variable shows its type as @var", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///caller.php";
+    index.indexDocument(parseDocument(uri, "<?php\nnamespace App;\nclass Post {}\n$post = new Post();\necho $post;\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const handler = createHoverHandler(index, [], undefined, crossFileIndex);
+
+    // "echo $post;" on line 4 — cursor on "$post"
+    const result = handler({ textDocument: { uri }, position: { line: 4, character: 7 } });
+
+    expect(result?.contents).toEqual({ kind: "markdown", value: "```php\n@var App\\Post $post\n```" });
+  });
+
   it("returns undefined when nothing is under the cursor", () => {
     const handler = createHoverHandler(buildIndex());
     const result = handler({ textDocument: { uri: URI }, position: { line: 3, character: 0 } });

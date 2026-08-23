@@ -1,10 +1,11 @@
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { Hover, HoverParams, Position } from "vscode-languageserver/node";
 import type { CrossFileIndex } from "../indexer/crossFileIndex";
-import { isPositionInRange, type SymbolIndex } from "../indexer/symbolIndex";
-import type { IndexedSymbol } from "../indexer/walk";
+import { isPositionInRange, type FileIndex, type SymbolIndex } from "../indexer/symbolIndex";
+import type { IndexedSymbol, ReferenceEntry } from "../indexer/walk";
+import { formatType } from "../types/phpType";
 import { getAllMembers } from "../types/hierarchy";
-import { resolveMethodCallReceiverFqn, resolveStaticCallReceiverFqn } from "../types/propagation";
+import { inferVariableTypeAtPosition, resolveMethodCallReceiverFqn, resolveStaticCallReceiverFqn } from "../types/propagation";
 
 /**
  * Bug fix: a method-call (`$x->method()`) or static-call (`Foo::bar()`)
@@ -19,17 +20,11 @@ import { resolveMethodCallReceiverFqn, resolveStaticCallReceiverFqn } from "../t
 function crossFileMember(
   index: SymbolIndex,
   crossFileIndex: CrossFileIndex,
-  uri: string,
-  position: Position,
+  fileIndex: FileIndex,
+  reference: ReferenceEntry,
   plugins: readonly FrameworkPlugin[],
   pluginContext: PluginContext | undefined,
 ): IndexedSymbol | undefined {
-  const fileIndex = index.getFileIndex(uri);
-  const reference = fileIndex?.references.find(
-    (ref) => (ref.kind === "method-call" || ref.kind === "static-call") && isPositionInRange(position, ref.range),
-  );
-  if (!fileIndex || !reference) return undefined;
-
   const receiverFqn =
     reference.kind === "method-call"
       ? resolveMethodCallReceiverFqn(index, crossFileIndex, fileIndex, reference, plugins, pluginContext)
@@ -39,6 +34,48 @@ function crossFileMember(
   return getAllMembers(index, crossFileIndex, receiverFqn).find(
     (candidate) => candidate.symbol.kind === "method" && candidate.symbol.name === reference.name,
   )?.symbol;
+}
+
+/**
+ * Bug fix: a plain variable reference (`$address` used inside a method body,
+ * not the `->`/`::` cases above) never showed a type at all — hovering it
+ * fell straight through to the same-file/bare-name fallback below, which
+ * never matches a variable (only classes/functions/methods are indexed as
+ * top-level symbols). Resolves via the same `inferVariableTypeAtPosition`
+ * every other provider already uses (assignments, type guards, and — since
+ * this variable is quite possibly a parameter with no assignment at all —
+ * the enclosing function's own declared parameter types). Rendered as a
+ * phpDoc-style tag: `@param` when this exact name is one of the enclosing
+ * function's parameters (regardless of whether it's since been reassigned —
+ * a minor, accepted imprecision, same "good enough, don't over-engineer"
+ * standard as elsewhere in this codebase), `@var` for an ordinary local.
+ */
+function variableHoverText(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fileIndex: FileIndex,
+  reference: ReferenceEntry,
+  position: Position,
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
+): string | undefined {
+  const type = inferVariableTypeAtPosition(
+    symbolIndex,
+    crossFileIndex,
+    fileIndex,
+    reference.name,
+    position,
+    reference.containerClassName,
+    0,
+    plugins,
+    pluginContext,
+  );
+  if (!type) return undefined;
+
+  const enclosingFn = symbolIndex.findEnclosingFunctionSymbol(fileIndex.uri, position);
+  const isParameter = enclosingFn?.parameters?.some((parameter) => parameter.name === reference.name) ?? false;
+  const tag = isParameter ? "@param" : "@var";
+  return `${tag} ${formatType(type)} $${reference.name}`;
 }
 
 /** Bug fix: appends a docblock's free-text description (if any) below the signature's own code block — matching Intelephense/PHPStorm, which show a method's prose, not just its bare signature. */
@@ -81,13 +118,24 @@ export function createHoverHandler(
 
     if (!hit) return undefined;
 
-    const crossFileSymbol = crossFileIndex ? crossFileMember(index, crossFileIndex, uri, params.position, plugins, pluginContext) : undefined;
+    const fileIndex = index.getFileIndex(uri);
+    const reference = fileIndex?.references.find((ref) => isPositionInRange(params.position, ref.range));
+
+    let symbol: IndexedSymbol | undefined;
+    let variableTypeText: string | undefined;
+
+    if (crossFileIndex && fileIndex && (reference?.kind === "method-call" || reference?.kind === "static-call")) {
+      symbol = crossFileMember(index, crossFileIndex, fileIndex, reference, plugins, pluginContext);
+    } else if (crossFileIndex && fileIndex && reference?.kind === "variable") {
+      variableTypeText = variableHoverText(index, crossFileIndex, fileIndex, reference, params.position, plugins, pluginContext);
+    }
+
     const declaration = index.findDeclaration(uri, hit.name);
-    const symbol = crossFileSymbol ?? declaration;
-    const text = symbol?.signature ?? hit.name;
+    symbol ??= declaration;
+    const text = variableTypeText ?? symbol?.signature ?? hit.name;
 
     return {
-      contents: { kind: "markdown", value: hoverMarkdown(text, symbol?.docBlock?.summary) },
+      contents: { kind: "markdown", value: hoverMarkdown(text, variableTypeText ? undefined : symbol?.docBlock?.summary) },
       range: hit.range,
     };
   };

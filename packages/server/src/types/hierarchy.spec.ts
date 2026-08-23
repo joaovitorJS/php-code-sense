@@ -30,6 +30,26 @@ describe("getAllMembers", () => {
     expect(names(members)).toEqual(["extra", "save"]);
   });
 
+  it("Bug fix: caches its result per FQN on the SymbolIndex, invalidated when a file reindexes", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument("file:///base.php", "<?php\nnamespace App;\nclass Base {\n    public function save(): void {}\n}\n"),
+    );
+    const childUri = "file:///child.php";
+    index.indexDocument(parseDocument(childUri, "<?php\nnamespace App;\nclass Child extends Base {\n}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const first = getAllMembers(index, crossFileIndex, "App\\Child");
+    const second = getAllMembers(index, crossFileIndex, "App\\Child");
+    expect(second).toBe(first); // same array reference — served from cache, not recomputed
+
+    // reindexing Child's own file invalidates its cache entry — a fresh call reflects the new method
+    index.indexDocument(parseDocument(childUri, "<?php\nnamespace App;\nclass Child extends Base {\n    public function extra(): void {}\n}\n"));
+    const third = getAllMembers(index, crossFileIndex, "App\\Child");
+    expect(third).not.toBe(first);
+    expect(names(third)).toEqual(["extra", "save"]);
+  });
+
   it("resolves a multi-level extends chain", () => {
     const index = new SymbolIndex();
     index.indexDocument(parseDocument("file:///a.php", "<?php\nnamespace App;\nclass A {\n    public function m1(): void {}\n}\n"));

@@ -52,6 +52,37 @@ describe("inferVariableTypeAtPosition", () => {
     expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", END)).toBeUndefined();
   });
 
+  it("Bug fix: a typed parameter with no assignment at all resolves to its own declared type", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nnamespace App\\Http\\Controllers;\nuse App\\Models\\Address;\nclass C {\n  public function edit(Address $address) {\n    $x = 1;\n  }\n}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    // position right after `$x = 1;`, still inside edit()'s body
+    const position = { line: 5, character: 12 };
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "address", position)).toEqual({
+      kind: "class",
+      name: "App\\Models\\Address",
+    });
+  });
+
+  it("Bug fix: a real reassignment of a parameter's name still overrides its declared type", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(
+        URI,
+        "<?php\nnamespace App;\nclass Post {}\nclass Comment {}\nfunction f(Post $x) {\n  $x = new Comment();\n}\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", END)).toEqual({
+      kind: "class",
+      name: "App\\Comment",
+    });
+  });
+
   it("propagates a literal's scalar type", () => {
     const index = new SymbolIndex();
     const fileIndex = index.indexDocument(parseDocument(URI, "<?php\n$x = 5;\n"));

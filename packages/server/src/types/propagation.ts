@@ -199,7 +199,23 @@ export function inferVariableTypeAtPosition(
     .filter((guard) => guard.variableName === variableName && isPositionInRange(position, guard.range))
     .map((guard) => ({ start: guard.range.start, resolve: (): PhpType | undefined => guard.type }));
 
-  const latest = [...assignmentCandidates, ...guardCandidates].sort((a, b) => linearOffset(a.start) - linearOffset(b.start)).pop();
+  // Bug fix: a plain parameter (`function f(Address $address) {}`) was never
+  // a type source at all before — only real `=` assignments and narrowing
+  // guards were, so `$address->`/hover on an untouched parameter resolved to
+  // nothing. `parametersOf` (walk.ts) already resolves a parameter's own
+  // native-or-docblock type to a full FQN `PhpType`; anchoring this
+  // candidate's "start" at the enclosing function's own start (always
+  // earlier than anything inside its body) means a later real reassignment
+  // of the same name still naturally wins via the same "latest start" pick
+  // below, with no separate precedence logic needed.
+  const enclosingFn = symbolIndex.findEnclosingFunctionSymbol(fileIndex.uri, position);
+  const parameter = enclosingFn?.parameters?.find((candidate) => candidate.name === variableName);
+  const parameterCandidates =
+    parameter?.type && enclosingFn ? [{ start: enclosingFn.range.start, resolve: (): PhpType | undefined => parameter.type }] : [];
+
+  const latest = [...assignmentCandidates, ...guardCandidates, ...parameterCandidates]
+    .sort((a, b) => linearOffset(a.start) - linearOffset(b.start))
+    .pop();
 
   return latest?.resolve();
 }
