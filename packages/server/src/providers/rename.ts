@@ -7,7 +7,7 @@ import { fqnOf } from "../indexer/nameResolution";
 import { isPositionInRange, type FileIndex, type SymbolIndex } from "../indexer/symbolIndex";
 import type { IndexedSymbol, SymbolKind } from "../indexer/walk";
 import { getAllMembers } from "../types/hierarchy";
-import { receiverClassFqn } from "../types/propagation";
+import { resolveMethodCallReceiverFqn } from "../types/propagation";
 
 const CLASSLIKE_KINDS: SymbolKind[] = ["class", "interface", "trait", "enum"];
 
@@ -90,17 +90,8 @@ export function resolveRenameHit(
     return { target: { kind: "function", fqn }, range: reference.range, placeholder: reference.name };
   }
 
-  if (reference.kind === "method-call" && reference.receiverVariableName && crossFileIndex) {
-    const receiverFqn = receiverClassFqn(
-      index,
-      crossFileIndex,
-      fileIndex,
-      reference.receiverVariableName,
-      reference.range.start,
-      reference.containerClassName,
-      plugins,
-      pluginContext,
-    );
+  if (reference.kind === "method-call" && (reference.receiverVariableName || reference.receiverThisPropertyName) && crossFileIndex) {
+    const receiverFqn = resolveMethodCallReceiverFqn(index, crossFileIndex, fileIndex, reference, plugins, pluginContext);
     if (!receiverFqn) return undefined;
 
     const member = getAllMembers(index, crossFileIndex, receiverFqn).find(
@@ -241,18 +232,10 @@ export function createRenameHandler(
     if (crossFileIndex) {
       for (const candidate of index.allFileIndexes()) {
         for (const reference of candidate.references) {
-          if (reference.kind !== "method-call" || reference.name !== target.methodName || !reference.receiverVariableName) continue;
+          if (reference.kind !== "method-call" || reference.name !== target.methodName) continue;
+          if (!reference.receiverVariableName && !reference.receiverThisPropertyName) continue;
 
-          const receiverFqn = receiverClassFqn(
-            index,
-            crossFileIndex,
-            candidate,
-            reference.receiverVariableName,
-            reference.range.start,
-            reference.containerClassName,
-            plugins,
-            pluginContext,
-          );
+          const receiverFqn = resolveMethodCallReceiverFqn(index, crossFileIndex, candidate, reference, plugins, pluginContext);
           if (!receiverFqn) continue;
 
           const member = getAllMembers(index, crossFileIndex, receiverFqn).find(

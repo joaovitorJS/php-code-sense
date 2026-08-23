@@ -194,6 +194,17 @@ export function startServer(): void {
 
       telemetry.workspaceIndexed(Date.now() - startedAt, totalFiles, totalCacheHits);
       pruneAndSaveCache();
+
+      // Bug fix: a document opened *while* the background scan was still
+      // running (the common case — a real editor session opens files right
+      // after startup, long before a big workspace finishes indexing) could
+      // get diagnostics computed against a still-incomplete index, wrongly
+      // flagging a genuinely-real class/function as missing simply because
+      // its file hadn't been scanned yet. Nothing previously re-checked that
+      // once the scan actually finished — re-publishing for every currently
+      // open document now guarantees a final, correct pass, rather than
+      // relying on an open document happening to be re-edited afterwards.
+      for (const document of documents.all()) publishDiagnostics(document.uri);
     })().catch((error) => {
       connection.console.warn(`Fase 8: background workspace indexing failed: ${error}`);
     });

@@ -116,6 +116,55 @@ export function getAllMembers(symbolIndex: SymbolIndex, crossFileIndex: CrossFil
 }
 
 /**
+ * Bug fix: does `fqn`'s own ancestor chain (`extends`/`implements`/traits/
+ * `@mixin`, *not* `fqn` itself) reach anything that isn't indexed? `vendor/`
+ * is never part of the workspace scan (Fase 2.1) — an Eloquent Model's real
+ * ancestor (`Illuminate\Database\Eloquent\Model`) or a vendor trait
+ * (`Illuminate\Database\Eloquent\SoftDeletes`) is exactly this shape. Any
+ * caller wanting to say "this class definitely doesn't have member X" (e.g.
+ * the "method not found" diagnostic) needs this to be `false` first — a
+ * `true` here means `getAllMembers` genuinely can't see everything `fqn` has,
+ * so absence there proves nothing. `fqn` itself failing to resolve is a
+ * different, already-covered failure mode (an actually-missing class, not an
+ * ancestor this project can't reach) and reports `false` here on purpose.
+ */
+export function hasUnresolvedAncestor(symbolIndex: SymbolIndex, crossFileIndex: CrossFileIndex, fqn: string): boolean {
+  const seen = new Set<string>();
+  let foundUnresolved = false;
+
+  function visit(currentFqn: string, depth: number): void {
+    if (foundUnresolved) return;
+    const trimmed = currentFqn.replace(/^\\/, "");
+    if (seen.has(trimmed)) return;
+    seen.add(trimmed);
+
+    const targetUri = crossFileIndex.findDeclarationUri(trimmed);
+    const targetFile = targetUri ? symbolIndex.getFileIndex(targetUri) : undefined;
+    const containerShortName = classNameOf(trimmed);
+    const containerSymbol = targetFile?.symbols.find((symbol) => !symbol.containerName && symbol.name === containerShortName);
+
+    if (!containerSymbol || !targetFile) {
+      if (depth > 0) foundUnresolved = true;
+      return;
+    }
+
+    const relatedNames = [
+      ...(containerSymbol.extends ? [containerSymbol.extends] : []),
+      ...(containerSymbol.extendsNames ?? []),
+      ...(containerSymbol.implementsNames ?? []),
+      ...(containerSymbol.traitNames ?? []),
+      ...(containerSymbol.docBlock?.mixins ?? []),
+    ];
+    for (const name of relatedNames) {
+      visit(resolveAncestorFqn(targetFile, containerSymbol, name), depth + 1);
+    }
+  }
+
+  visit(fqn, 0);
+  return foundUnresolved;
+}
+
+/**
  * Fase 3.11: is `fqn` the same class as `ancestorFqn`, or does it descend from
  * it via `extends`/`implements`? Used for visibility ("respeitar
  * visibilidade"): a `protected` member is reachable from the declaring class

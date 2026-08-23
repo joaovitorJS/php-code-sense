@@ -194,3 +194,23 @@ describe("findSymbolByFqn against a file with multiple namespace blocks (regress
     expect(findSymbolByFqn(symbolIndex, "Sub\\Scoped")?.symbol.kind).toBe("class");
   });
 });
+
+describe("isWithinOwnNamespace (bug fix)", () => {
+  it("is true for a FQN under one of the project's own PSR-4 prefixes", () => {
+    const symbolIndex = new SymbolIndex();
+    const crossFileIndex = new CrossFileIndex("/workspace", symbolIndex, { "App\\": ["app/"] });
+    expect(crossFileIndex.isWithinOwnNamespace("App\\Models\\Post")).toBe(true);
+  });
+
+  it("is false for a third-party vendor FQN not covered by any of the project's own PSR-4 prefixes", () => {
+    const symbolIndex = new SymbolIndex();
+    const crossFileIndex = new CrossFileIndex("/workspace", symbolIndex, { "App\\": ["app/"] });
+    expect(crossFileIndex.isWithinOwnNamespace("Illuminate\\Auth\\Access\\AuthorizationException")).toBe(false);
+  });
+
+  it("is true for everything when the project declares no PSR-4 prefixes at all (no composer.json/psr-4 info)", () => {
+    const symbolIndex = new SymbolIndex();
+    const crossFileIndex = new CrossFileIndex("/workspace", symbolIndex, {});
+    expect(crossFileIndex.isWithinOwnNamespace("Illuminate\\Auth\\Access\\AuthorizationException")).toBe(true);
+  });
+});

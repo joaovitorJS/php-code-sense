@@ -2,8 +2,8 @@ import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import { DiagnosticSeverity, type Diagnostic, type Range } from "vscode-languageserver/node";
 import { fqnOf, findIndexedDeclarationUri, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
-import { getAllMembers } from "../types/hierarchy";
-import { receiverClassFqn } from "../types/propagation";
+import { getAllMembers, hasUnresolvedAncestor } from "../types/hierarchy";
+import { resolveMethodCallReceiverFqn } from "../types/propagation";
 
 const SOURCE = "php-code-sense";
 
@@ -84,19 +84,55 @@ export function syntaxDiagnostics(fileIndex: FileIndex): Diagnostic[] {
     }));
 }
 
-function classExists(symbolIndex: SymbolIndex, fileIndex: FileIndex, name: string, containerClassName: string | undefined): boolean {
+function classExists(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fileIndex: FileIndex,
+  name: string,
+  containerClassName: string | undefined,
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
+): boolean {
   if (PSEUDO_TYPES.has(name.toLowerCase())) return true;
   const fqn = resolveReferenceFqn(fileIndex, name, containerClassName);
-  return Boolean(findIndexedDeclarationUri(symbolIndex, fqn));
+  if (findIndexedDeclarationUri(symbolIndex, fqn)) return true;
+
+  // Bug fix: a Laravel Facade (`Auth`, `DB`, `Route`, ...) is a real,
+  // recognized reference even when its target class isn't indexed (it
+  // typically lives in `vendor/`, which a workspace scan never reaches) —
+  // without asking plugins first, every single Facade reference in a real
+  // Laravel codebase misfired as "class not found".
+  if (pluginContext && plugins.some((plugin) => plugin.recognizesReference?.(name, pluginContext))) return true;
+
+  // Bug fix: same reasoning, generalized beyond Facades — `vendor/` is never
+  // part of the workspace scan (Fase 2.1), so a reference to *any*
+  // third-party class (an exception, an interface, a base class, ...) can
+  // never be confirmed OR denied. Only a class under the project's *own*
+  // PSR-4 namespace (its own typo'd/missing class) is confidently flagged;
+  // anything else is "can't verify", not an error.
+  return !crossFileIndex.isWithinOwnNamespace(fqn);
 }
 
 // Mirrors `inferFunctionCallType`'s own resolution exactly (Fase 3.7/3.10) — a
 // completely unqualified call falls back to the global namespace, same as PHP
 // itself, which is what makes native/stub functions resolve here too.
-function functionExists(symbolIndex: SymbolIndex, fileIndex: FileIndex, name: string, containerClassName: string | undefined): boolean {
+function functionExists(
+  symbolIndex: SymbolIndex,
+  fileIndex: FileIndex,
+  name: string,
+  containerClassName: string | undefined,
+  plugins: readonly FrameworkPlugin[],
+  pluginContext: PluginContext | undefined,
+): boolean {
   const fqn = resolveReferenceFqn(fileIndex, name, containerClassName);
   const found = findSymbolByFqn(symbolIndex, fqn) ?? (fileIndex.namespace && !name.includes("\\") ? findSymbolByFqn(symbolIndex, name) : undefined);
-  return found?.symbol.kind === "function";
+  if (found?.symbol.kind === "function") return true;
+
+  // Bug fix: same reasoning as `classExists`'s Facade check — a framework's
+  // own global helper function (`redirect()`, `view()`, `collect()`, ...)
+  // lives in `vendor/`, never part of the workspace scan, so it can never be
+  // confirmed this way either.
+  return pluginContext ? plugins.some((plugin) => plugin.recognizesReference?.(name, pluginContext)) : false;
 }
 
 function hasMagicMemberAccess(members: ReturnType<typeof getAllMembers>): boolean {
@@ -118,13 +154,13 @@ function isVirtualMethod(
 /**
  * Fase 7.2: flags references the core can't resolve to anything real — an
  * unqualified class name, a bare function call, or a method call on a
- * variable whose type IS known — `$this` included, resolved directly to the
- * enclosing class (`receiverClassFqn`) since it's never actually *assigned*
- * and type inference only tracks assignments. Deliberately conservative
- * otherwise: a missed diagnostic is far cheaper than a false one, so
- * anything else the core can't confidently resolve (a dynamic
- * `new $class()`/`$fn()`, a chained-call receiver) is silently skipped, not
- * guessed at. A class with
+ * variable whose type IS known — `$this` and `$this->promotedProp` included
+ * (`resolveMethodCallReceiverFqn`), since neither is ever actually
+ * *assigned* and generic type inference only tracks assignments.
+ * Deliberately conservative otherwise: a missed diagnostic is far cheaper
+ * than a false one, so anything else the core can't confidently resolve (a
+ * dynamic `new $class()`/`$fn()`, a chained-call receiver, a property access
+ * not rooted at `$this`) is silently skipped, not guessed at. A class with
  * `__call`/`__get`/`__set` anywhere in its hierarchy, or a plugin-contributed
  * virtual member (e.g. Eloquent's `$fillable` columns), suppresses the
  * corresponding method-call diagnostic — those really do exist at runtime.
@@ -134,6 +170,17 @@ function isVirtualMethod(
  * all (only a class's single `extends` is) — so a broken one of those goes
  * unflagged. Pre-existing scope of `walk.ts`'s reference capture, not
  * something this diagnostic pass changes.
+ *
+ * Bug fix — the biggest real-world source of false positives this ever
+ * had: a class reference outside the project's own `composer.json` PSR-4
+ * namespace (`CrossFileIndex.isWithinOwnNamespace`) never gets a "class not
+ * found" diagnostic, even when it's genuinely unindexed — `vendor/` is never
+ * part of the workspace scan (Fase 2.1, by design), so a third-party class
+ * (any Illuminate exception/interface/base class, any other Composer
+ * package) can never be confirmed *or* denied this way. Flagging those
+ * anyway, as the original Fase 7.2 design did, meant nearly every real
+ * Laravel file misfired constantly — only a name that resolves *into* the
+ * project's own namespace is confidently flagged as missing.
  */
 export function referenceDiagnostics(
   symbolIndex: SymbolIndex,
@@ -149,7 +196,7 @@ export function referenceDiagnostics(
   for (const reference of fileIndex.references) {
     if (
       reference.kind === "name" &&
-      !classExists(symbolIndex, fileIndex, reference.name, reference.containerClassName) &&
+      !classExists(symbolIndex, crossFileIndex, fileIndex, reference.name, reference.containerClassName, plugins, pluginContext) &&
       // A bare name isn't always a class reference — `walk.ts` captures every
       // "name" AST node generically, including a bare word sitting in plain
       // expression position (e.g. an unquoted callback argument like
@@ -158,7 +205,7 @@ export function referenceDiagnostics(
       // name coinciding with a real function (native/stub or user-declared)
       // is proof it's this case, not an actually-missing class — flagging it
       // would be a false positive.
-      !functionExists(symbolIndex, fileIndex, reference.name, reference.containerClassName)
+      !functionExists(symbolIndex, fileIndex, reference.name, reference.containerClassName, plugins, pluginContext)
     ) {
       const classNotFoundData: ClassNotFoundData = { shortName: reference.name };
       diagnostics.push({
@@ -172,7 +219,7 @@ export function referenceDiagnostics(
       continue;
     }
 
-    if (reference.kind === "call" && !functionExists(symbolIndex, fileIndex, reference.name, reference.containerClassName)) {
+    if (reference.kind === "call" && !functionExists(symbolIndex, fileIndex, reference.name, reference.containerClassName, plugins, pluginContext)) {
       diagnostics.push({
         severity: DiagnosticSeverity.Warning,
         range: reference.range,
@@ -182,18 +229,17 @@ export function referenceDiagnostics(
       continue;
     }
 
-    if (reference.kind === "method-call" && reference.receiverVariableName) {
-      const receiverFqn = receiverClassFqn(
-        symbolIndex,
-        crossFileIndex,
-        fileIndex,
-        reference.receiverVariableName,
-        reference.range.start,
-        reference.containerClassName,
-        plugins,
-        pluginContext,
-      );
+    if (reference.kind === "method-call" && (reference.receiverVariableName || reference.receiverThisPropertyName)) {
+      const receiverFqn = resolveMethodCallReceiverFqn(symbolIndex, crossFileIndex, fileIndex, reference, plugins, pluginContext);
       if (!receiverFqn) continue;
+
+      // Bug fix: same reasoning as `classExists`'s own-namespace check — an
+      // Eloquent Model's real ancestor (or a vendor trait like `SoftDeletes`)
+      // is never indexed, so `getAllMembers` coming up empty for a name
+      // proves nothing when the hierarchy reaches one of those; every single
+      // Model method (`save`, `delete`, `fresh`, `trashed` via `SoftDeletes`,
+      // ...) would otherwise misfire as "not found" on real Laravel code.
+      if (hasUnresolvedAncestor(symbolIndex, crossFileIndex, receiverFqn)) continue;
 
       const members = getAllMembers(symbolIndex, crossFileIndex, receiverFqn);
       if (hasMagicMemberAccess(members)) continue;

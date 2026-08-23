@@ -44,6 +44,23 @@ describe("laravelPlugin", () => {
     expect(laravelPlugin.resolveSymbol?.("Post", { uri: "file:///a.php", line: 0, character: 0 }, context)).toBeUndefined();
   });
 
+  it("Bug fix: recognizesReference is true for a known Facade even though resolveSymbol can't resolve its unindexed target", () => {
+    const context = stubContext({ findClassLocation: () => undefined });
+    expect(laravelPlugin.recognizesReference?.("Auth", context)).toBe(true);
+    expect(laravelPlugin.resolveSymbol?.("Auth", { uri: "file:///a.php", line: 0, character: 0 }, context)).toBeUndefined();
+  });
+
+  it("recognizesReference is false for a name that isn't a known Facade", () => {
+    const context = stubContext({});
+    expect(laravelPlugin.recognizesReference?.("Post", context)).toBe(false);
+  });
+
+  it("Bug fix: recognizesReference is also true for a known Laravel global helper function (e.g. redirect())", () => {
+    const context = stubContext({});
+    expect(laravelPlugin.recognizesReference?.("redirect", context)).toBe(true);
+    expect(laravelPlugin.recognizesReference?.("view", context)).toBe(true);
+  });
+
   it("provideVirtualMembers surfaces an Eloquent model's $fillable columns", () => {
     const context = stubContext({
       isSameOrDescendantOf: () => true,

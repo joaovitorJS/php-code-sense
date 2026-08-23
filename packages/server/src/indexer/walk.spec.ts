@@ -659,6 +659,26 @@ describe("walk", () => {
     expect(references.some((r) => r.kind === "method-call" && r.name === "author" && r.receiverVariableName === "post")).toBe(true);
   });
 
+  it("captures receiverThisPropertyName for $this->prop->method()", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nclass C {\n  public function m() {\n    $this->service->destroy();\n  }\n}\n");
+    const { references } = walk(ast);
+
+    const ref = references.find((r) => r.kind === "method-call" && r.name === "destroy");
+    expect(ref?.receiverVariableName).toBeUndefined();
+    expect(ref?.receiverThisPropertyName).toBe("service");
+  });
+
+  it("leaves receiverThisPropertyName undefined for a property access not rooted at $this, or more than one level deep", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n  public function m() {\n    $post->author->save();\n    $this->a->b->save();\n  }\n}\n",
+    );
+    const { references } = walk(ast);
+
+    const saveRefs = references.filter((r) => r.kind === "method-call" && r.name === "save");
+    expect(saveRefs.every((r) => r.receiverThisPropertyName === undefined)).toBe(true);
+  });
+
   it("still captures a static call's class reference alongside a method-call's own receiver", () => {
     const { ast } = parseDocument("file:///test.php", "<?php\nPost::find(1);\n$post->save();\n");
     const { references } = walk(ast);
@@ -979,6 +999,39 @@ Schema::create('posts', function (Blueprint $table) {
       const { references } = walk(ast);
       const arg = references.find((r) => r.kind === "string-argument" && r.callFunctionName === "route");
       expect(arg?.chainedFirstArgumentValue).toBeUndefined();
+    });
+  });
+
+  describe("constructor property promotion", () => {
+    it("indexes a promoted constructor parameter as a real property symbol", () => {
+      const { ast } = parseDocument(
+        "file:///test.php",
+        "<?php\nclass AddressController {\n  public function __construct(public readonly AddressService $service) {}\n}\n",
+      );
+      const { symbols } = walk(ast);
+
+      const property = symbols.find((s) => s.kind === "property" && s.name === "service");
+      expect(property?.containerName).toBe("AddressController");
+      expect(property?.modifiers?.visibility).toBe("public");
+      expect(property?.modifiers?.isReadonly).toBe(true);
+      expect(property?.propertyType).toEqual({ kind: "class", name: "AddressService" });
+    });
+
+    it("indexes protected/private promoted parameters with the right visibility", () => {
+      const { ast } = parseDocument(
+        "file:///test.php",
+        "<?php\nclass C {\n  public function __construct(protected int $count, private ?string $name) {}\n}\n",
+      );
+      const { symbols } = walk(ast);
+
+      expect(symbols.find((s) => s.name === "count")?.modifiers?.visibility).toBe("protected");
+      expect(symbols.find((s) => s.name === "name")?.modifiers?.visibility).toBe("private");
+    });
+
+    it("does not index a plain (non-promoted) constructor parameter as a property", () => {
+      const { ast } = parseDocument("file:///test.php", "<?php\nclass C {\n  public function __construct(NotPromoted $x) {}\n}\n");
+      const { symbols } = walk(ast);
+      expect(symbols.find((s) => s.kind === "property")).toBeUndefined();
     });
   });
 });

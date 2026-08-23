@@ -106,6 +106,26 @@ export class CrossFileIndex {
     return this.rootPath;
   }
 
+  /**
+   * Bug fix: whether `fqn` falls under one of the *project's own* PSR-4
+   * prefixes (`composer.json`'s `autoload.psr-4`, e.g. `App\`) — a class
+   * genuinely missing from the app's own code. `false` for anything else
+   * (a third-party vendor class, e.g. `Illuminate\Auth\Access\AuthorizationException`):
+   * `vendor/` is never part of the workspace scan (Fase 2.1, by design), so
+   * there's no way to tell "genuinely doesn't exist" from "exists, just not
+   * indexed" for those — treated as "can't verify" by callers, not as an
+   * error. When the project declares no PSR-4 prefixes at all (no
+   * `composer.json`, or a non-Composer PHP project), everything is treated
+   * as in-project — nothing to distinguish "own" from "vendor" without that
+   * information, so behavior stays exactly as it was before this method existed.
+   */
+  isWithinOwnNamespace(fqn: string): boolean {
+    const prefixes = Object.keys(this.autoload);
+    if (prefixes.length === 0) return true;
+    const trimmed = fqn.replace(/^\\/, "");
+    return prefixes.some((prefix) => trimmed.startsWith(prefix));
+  }
+
   findDeclarationUri(fqn: string): string | undefined {
     const trimmedFqn = fqn.replace(/^\\/, "");
     return findIndexedDeclarationUri(this.symbolIndex, trimmedFqn) ?? this.resolveViaAutoload(trimmedFqn);

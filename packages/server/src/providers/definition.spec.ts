@@ -261,4 +261,43 @@ describe("createDefinitionHandler", () => {
     const footerUri = pathToFileURL(`${FIXTURE_ROOT}/resources/views/partials/footer.blade.php`).href;
     expect(result?.uri).toBe(footerUri);
   });
+
+  it("Bug fix: $this->service->method() jumps to the SERVICE's method, not a same-named method on the current class", () => {
+    const index = new SymbolIndex();
+    const serviceUri = "file:///AddressService.php";
+    const controllerUri = "file:///AddressController.php";
+
+    index.indexDocument(
+      parseDocument(serviceUri, "<?php\nnamespace App\\Services;\nclass AddressService {\n  public function destroy() {}\n}\n"),
+    );
+    index.indexDocument(
+      parseDocument(
+        controllerUri,
+        [
+          "<?php",
+          "namespace App\\Http\\Controllers;",
+          "use App\\Services\\AddressService;",
+          "class AddressController {",
+          "  public function __construct(public readonly AddressService $service) {}",
+          "  public function update() {",
+          "    $this->service->destroy();", // line 6 (0-based)
+          "  }",
+          // a same-named method on the CONTROLLER itself — this is exactly what the
+          // old (buggy) same-file-bare-name fallback incorrectly jumped to
+          "  public function destroy() {",
+          "    $this->service->destroy();",
+          "  }",
+          "}",
+        ].join("\n"),
+      ),
+    );
+
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const handler = createDefinitionHandler(index, crossFileIndex);
+
+    // "    $this->service->destroy();" on line 6 — cursor on "destroy" (starts at column 20)
+    const result = handler({ textDocument: { uri: controllerUri }, position: { line: 6, character: 22 } });
+
+    expect(result?.uri).toBe(serviceUri);
+  });
 });

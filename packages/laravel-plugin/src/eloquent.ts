@@ -238,11 +238,31 @@ function provideMigrationColumnVirtualMembers(fqn: string, context: PluginContex
   return members;
 }
 
+/**
+ * Bug fix: the four sub-contributors above are independent and don't know
+ * about each other, so the same column legitimately comes from more than one
+ * in real code (`$fillable` *and* a migration both listing `address_name`,
+ * say) — left uncombined, every such overlap doubled up verbatim in
+ * `$model->` completion. Collisions are keyed by name+kind+static-ness (the
+ * same fields `completion.ts` itself later filters/displays by); the
+ * *migration* entry wins over `$fillable`'s when both exist, since it alone
+ * carries a real `type` — `$fillable`'s never does.
+ */
+function dedupeByNameKindAndStatic(members: VirtualMember[]): VirtualMember[] {
+  const byKey = new Map<string, VirtualMember>();
+  for (const member of members) {
+    const key = `${member.kind}:${Boolean(member.isStatic)}:${member.name}`;
+    const existing = byKey.get(key);
+    if (!existing || (!existing.type && member.type)) byKey.set(key, member);
+  }
+  return [...byKey.values()];
+}
+
 export function provideEloquentVirtualMembers(fqn: string, context: PluginContext): VirtualMember[] {
-  return [
+  return dedupeByNameKindAndStatic([
     ...provideAttributeVirtualMembers(fqn, context),
     ...provideRelationVirtualMembers(fqn, context),
     ...provideQueryBuilderVirtualMembers(fqn, context),
     ...provideMigrationColumnVirtualMembers(fqn, context),
-  ];
+  ]);
 }

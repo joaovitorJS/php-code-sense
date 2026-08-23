@@ -259,6 +259,18 @@ describe("provideEloquentVirtualMembers — migration columns (Fase 15)", () => 
       type: "string",
     });
   });
+
+  it("Bug fix: a column listed in both $fillable and a migration isn't duplicated, and keeps the migration's type", () => {
+    const context = stubContext({
+      isSameOrDescendantOf: () => true,
+      getPropertyStringArrayValues: (_fqn, property) => (property === "fillable" ? ["title"] : undefined),
+      listWorkspaceFiles: () => ["database/migrations/x.php"],
+      findClosureCalls: () => [{ methodName: "string", firstArgumentValue: "title" }],
+    });
+
+    const members = provideEloquentVirtualMembers("App\\Models\\Post", context);
+    expect(members.filter((m) => m.name === "title")).toEqual([{ name: "title", kind: "property", type: "string" }]);
+  });
 });
 
 describe("isEloquentCollectionElementAccessor (Fase 11)", () => {

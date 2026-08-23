@@ -120,6 +120,19 @@ export interface ReferenceEntry {
    */
   receiverVariableName?: string;
   /**
+   * Only for `kind: "method-call"`, and only when `receiverVariableName` is
+   * unset — the property name when the receiver is itself a one-level
+   * property access on `$this` (e.g. `"service"` for
+   * `$this->service->method()`, a very common pattern for constructor-
+   * promoted service/repository properties in Laravel controllers).
+   * `undefined` for a property access on anything other than `$this`
+   * (`$post->author->method()`) or more than one level deep — resolving
+   * those would need general expression-type inference at the reference-
+   * capture site, which this indexer doesn't do; `$this` alone is safe and
+   * unambiguous, since its enclosing class is always known.
+   */
+  receiverThisPropertyName?: string;
+  /**
    * Fase 15 — only for `kind: "string-argument"`, when this call is itself
    * chained onto another call (`Route::get('/posts/{id}', ...)->name('posts.show')`
    * — the `'posts.show'` entry's callee is `.name`, whose receiver `.what` is
@@ -476,6 +489,36 @@ export function walk(program: Program): WalkResult {
     });
   }
 
+  // PHP 8's constructor property promotion (`public readonly Foo $bar`, right
+  // in the parameter list) declares a real class property — php-parser flags
+  // it via the parameter's own `flags` (1=public, 2=protected, 4=private; 0 =
+  // not promoted, a plain parameter), not through `propertystatement`/
+  // `property`, which is the only shape `visitPropertyStatement` looks for.
+  // Without this, `$this->service->method()` on a promoted property never
+  // resolves — `findPropertyType` finds nothing to answer with.
+  const PARAM_VISIBILITY: Record<number, SymbolModifiers["visibility"]> = { 1: "public", 2: "protected", 4: "private" };
+
+  function promotedPropertiesOf(node: AnyNode, containerName: string | undefined): IndexedSymbol[] {
+    if (!Array.isArray(node.arguments)) return [];
+    const results: IndexedSymbol[] = [];
+    for (const param of node.arguments) {
+      if (!isNode(param) || typeof param.flags !== "number" || param.flags === 0 || !param.loc) continue;
+      const info = nameOf(param.name, param);
+      if (!info) continue;
+      results.push({
+        name: info.name,
+        kind: "property",
+        range: toRange(param.loc),
+        nameRange: info.range,
+        containerName,
+        namespace,
+        modifiers: { visibility: PARAM_VISIBILITY[param.flags], isReadonly: param.readonly === true },
+        propertyType: nativeTypeOf(param.type, param.nullable),
+      });
+    }
+    return results;
+  }
+
   function visitChildren(children: unknown, containerName: string | undefined): void {
     if (Array.isArray(children)) {
       for (const child of children) visitNode(child, containerName);
@@ -672,6 +715,7 @@ export function walk(program: Program): WalkResult {
         returnExpression: soleReturnExpression(node.body),
       });
     }
+    if (kind === "method" && containerName) symbols.push(...promotedPropertiesOf(node, containerName));
     // descend into parameters (default-value expressions may contain calls) and the body
     visitChildren(node.arguments, info?.name ?? containerName);
     visitNode(node.body, info?.name ?? containerName);
@@ -872,12 +916,23 @@ export function walk(program: Program): WalkResult {
   // `$post->save()` — the method name (`callee.offset`) as its own reference,
   // tagging the receiver's variable name when it's a plain `$variable` (the
   // only shape Fase 7's diagnostics can resolve a type for).
+  // `$this->prop` — a one-level property access whose base is literally
+  // `$this` (see `ReferenceEntry.receiverThisPropertyName`).
+  function thisPropertyNameOf(node: AnyNode): string | undefined {
+    if (node.kind !== "propertylookup") return undefined;
+    const base = node.what;
+    if (!isNode(base) || base.kind !== "variable" || base.name !== "this") return undefined;
+    const offset = node.offset;
+    return isNode(offset) && offset.kind === "identifier" && typeof offset.name === "string" ? offset.name : undefined;
+  }
+
   function visitMethodCall(propertylookup: AnyNode): void {
     const offset = propertylookup.offset;
     if (!isNode(offset) || offset.kind !== "identifier" || typeof offset.name !== "string" || !offset.loc) return;
 
     const receiver = propertylookup.what;
     const receiverVariableName = isNode(receiver) && receiver.kind === "variable" && typeof receiver.name === "string" ? receiver.name : undefined;
+    const receiverThisPropertyName = !receiverVariableName && isNode(receiver) ? thisPropertyNameOf(receiver) : undefined;
 
     references.push({
       name: offset.name,
@@ -885,6 +940,7 @@ export function walk(program: Program): WalkResult {
       kind: "method-call",
       containerClassName: currentClassName,
       receiverVariableName,
+      receiverThisPropertyName,
     });
   }
 

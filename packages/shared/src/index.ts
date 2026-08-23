@@ -135,4 +135,16 @@ export interface FrameworkPlugin {
   provideHover?(uri: string, position: Position, context: PluginContext): PluginHoverContent | undefined;
   /** Fase 11: whether calling `methodName` on an array/collection-typed value yields a single element of it (e.g. Eloquent's `Collection::first()`) — lets the core "chain into" a plugin's collection convention (`$post->comments->first()->title`) without knowing what the collection class actually is. */
   isCollectionElementAccessor?(methodName: string): boolean;
+  /**
+   * Bug fix: whether this plugin recognizes `reference` as *something real*
+   * (e.g. a Laravel Facade like `Auth`/`DB`/`Route`), even when it can't
+   * resolve it to an actual indexed `Location` (its real target class
+   * typically lives in `vendor/`, which a workspace scan never reaches).
+   * Without this, "class not found" diagnostics (7.2) had no way to tell
+   * "genuinely undeclared" apart from "a recognized Facade whose target just
+   * isn't indexed" — every single Facade reference in a real Laravel
+   * codebase misfired as an error, since `resolveSymbol`'s `undefined`
+   * already means both "not a Facade" *and* "is one, but unresolved".
+   */
+  recognizesReference?(reference: string, context: PluginContext): boolean;
 }

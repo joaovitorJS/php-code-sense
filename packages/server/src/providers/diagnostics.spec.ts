@@ -68,6 +68,57 @@ describe("referenceDiagnostics", () => {
     expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
   });
 
+  it("Bug fix: doesn't flag a reference a plugin recognizes (e.g. a Laravel Facade), even when unindexed", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\nuse Illuminate\\Support\\Facades\\Auth;\nAuth::id();\n");
+    const fakeFacadePlugin = { name: "fake-facade", recognizesReference: (reference: string) => reference === "Auth" };
+
+    expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!, [fakeFacadePlugin], {} as never)).toEqual([]);
+  });
+
+  it("Bug fix: still flags a genuinely unknown class even with plugins registered, when none of them recognize it", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\nnew TotallyUnknown();\n");
+    const passthroughPlugin = { name: "passthrough", recognizesReference: () => false };
+
+    const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!, [passthroughPlugin], {} as never);
+    expect(diagnostics.some((d) => d.message.includes("TotallyUnknown"))).toBe(true);
+  });
+
+  it("Bug fix: doesn't flag a third-party vendor class outside the project's own PSR-4 namespace (e.g. an Illuminate exception)", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(URI, "<?php\nuse Illuminate\\Auth\\Access\\AuthorizationException;\nthrow new AuthorizationException('nope');\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, { "App\\": ["app/"] });
+
+    expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
+  });
+
+  it("Bug fix: still flags a missing class under the project's OWN PSR-4 namespace", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument(URI, "<?php\nnamespace App\\Services;\nnew \\App\\Models\\Typo();\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, { "App\\": ["app/"] });
+
+    const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);
+    expect(diagnostics.some((d) => d.message.includes("Typo"))).toBe(true);
+  });
+
+  it("against the real fixture: a reference to an unindexed Illuminate class doesn't misfire, given the fixture's own App\\ autoload prefix", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+
+    const uri = "file:///scratch-vendor-class.php";
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\nnamespace App\\Http\\Controllers;\nuse Illuminate\\Auth\\Access\\AuthorizationException;\nfunction f() {\n  throw new AuthorizationException('nope');\n}\n",
+      ),
+    );
+
+    expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(uri)!)).toEqual([]);
+  });
+
   it("flags a bare function call that doesn't resolve to any declared function", () => {
     const { index, crossFileIndex } = buildIndex("<?php\nnotAFunction();\n");
     const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!);
@@ -77,6 +128,21 @@ describe("referenceDiagnostics", () => {
   it("doesn't flag a function that IS declared in the same file", () => {
     const { index, crossFileIndex } = buildIndex("<?php\nfunction bar() {}\nbar();\n");
     expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!)).toEqual([]);
+  });
+
+  it("Bug fix: doesn't flag a call a plugin recognizes (e.g. a Laravel global helper), even when unindexed", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\nredirect()->route('home');\n");
+    const fakeHelperPlugin = { name: "fake-helper", recognizesReference: (reference: string) => reference === "redirect" };
+
+    expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!, [fakeHelperPlugin], {} as never)).toEqual([]);
+  });
+
+  it("Bug fix: still flags a genuinely unknown function even with plugins registered, when none of them recognize it", () => {
+    const { index, crossFileIndex } = buildIndex("<?php\ntotallyMadeUp();\n");
+    const passthroughPlugin = { name: "passthrough", recognizesReference: () => false };
+
+    const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(URI)!, [passthroughPlugin], {} as never);
+    expect(diagnostics.some((d) => d.message.includes("totallyMadeUp"))).toBe(true);
   });
 
   it("flags $x->method() when $x's type is known and the method doesn't exist", () => {
@@ -178,6 +244,23 @@ describe("referenceDiagnostics", () => {
     const diagnostics = referenceDiagnostics(index, crossFileIndex, index.getFileIndex(uri)!);
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]?.message).toContain("totallyMissing");
+  });
+
+  it("Bug fix: doesn't flag a real Eloquent Model method (e.g. save()) just because Illuminate's Model itself isn't indexed", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index);
+    const autoload = loadComposerAutoload(FIXTURE_ROOT);
+    const crossFileIndex = new CrossFileIndex(FIXTURE_ROOT, index, autoload);
+
+    const uri = "file:///scratch-model-method.php";
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\nnamespace App\\Http\\Controllers;\nuse App\\Models\\Post;\nfunction f() {\n  $post = new Post();\n  $post->save();\n}\n",
+      ),
+    );
+
+    expect(referenceDiagnostics(index, crossFileIndex, index.getFileIndex(uri)!)).toEqual([]);
   });
 });
 

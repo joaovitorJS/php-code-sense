@@ -4,7 +4,7 @@ import { CLASSLIKE_KINDS, classNameOf, findIndexedDeclarationUri, findSymbolByFq
 import { isPositionInRange, type SymbolIndex } from "../indexer/symbolIndex";
 import type { SymbolKind } from "../indexer/walk";
 import { getAllMembers } from "../types/hierarchy";
-import { receiverClassFqn } from "../types/propagation";
+import { resolveMethodCallReceiverFqn } from "../types/propagation";
 import { resolveRenameHit } from "./rename";
 
 function rangesEqual(a: Range, b: Range): boolean {
@@ -87,18 +87,10 @@ export function createDocumentHighlightHandler(
     // `rename.ts` uses, restricted to this file's own references.
     if (crossFileIndex) {
       for (const reference of fileIndex.references) {
-        if (reference.kind !== "method-call" || reference.name !== target.methodName || !reference.receiverVariableName) continue;
+        if (reference.kind !== "method-call" || reference.name !== target.methodName) continue;
+        if (!reference.receiverVariableName && !reference.receiverThisPropertyName) continue;
 
-        const receiverFqn = receiverClassFqn(
-          index,
-          crossFileIndex,
-          fileIndex,
-          reference.receiverVariableName,
-          reference.range.start,
-          reference.containerClassName,
-          plugins,
-          pluginContext,
-        );
+        const receiverFqn = resolveMethodCallReceiverFqn(index, crossFileIndex, fileIndex, reference, plugins, pluginContext);
         if (!receiverFqn) continue;
 
         const member = getAllMembers(index, crossFileIndex, receiverFqn).find((candidate) => candidate.symbol.kind === "method" && candidate.symbol.name === target.methodName);

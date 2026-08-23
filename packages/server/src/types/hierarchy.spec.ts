@@ -5,7 +5,7 @@ import { SymbolIndex } from "../indexer/symbolIndex";
 import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
-import { getAllMembers, isSameOrDescendantOf } from "./hierarchy";
+import { getAllMembers, hasUnresolvedAncestor, isSameOrDescendantOf } from "./hierarchy";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -207,5 +207,58 @@ describe("getAllMembers — @mixin (Fase 15)", () => {
     index.indexDocument(parseDocument("file:///a.php", "<?php\nclass A {\n  public function f() {}\n}\n"));
     const crossFileIndex = new CrossFileIndex("/workspace", index, {});
     expect(getAllMembers(index, crossFileIndex, "A").map((m) => m.symbol.name)).toEqual(["f"]);
+  });
+});
+
+describe("hasUnresolvedAncestor (bug fix)", () => {
+  it("is false for a class with no ancestors at all", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///a.php", "<?php\nclass A {}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    expect(hasUnresolvedAncestor(index, crossFileIndex, "A")).toBe(false);
+  });
+
+  it("is false when every ancestor in the chain is indexed", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///base.php", "<?php\nclass Base {}\n"));
+    index.indexDocument(parseDocument("file:///child.php", "<?php\nclass Child extends Base {}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    expect(hasUnresolvedAncestor(index, crossFileIndex, "Child")).toBe(false);
+  });
+
+  it("is true when `extends` reaches an unindexed (vendor) class — e.g. Eloquent's Model", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument("file:///address.php", "<?php\nnamespace App\\Models;\nuse Illuminate\\Database\\Eloquent\\Model;\nclass Address extends Model {}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    expect(hasUnresolvedAncestor(index, crossFileIndex, "App\\Models\\Address")).toBe(true);
+  });
+
+  it("is true when a used trait is unindexed (vendor) — e.g. Eloquent's SoftDeletes", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        "file:///address.php",
+        "<?php\nnamespace App\\Models;\nuse Illuminate\\Database\\Eloquent\\SoftDeletes;\nclass Address {\n  use SoftDeletes;\n}\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    expect(hasUnresolvedAncestor(index, crossFileIndex, "App\\Models\\Address")).toBe(true);
+  });
+
+  it("is false (a different failure mode) when `fqn` ITSELF doesn't resolve, rather than one of its ancestors", () => {
+    const index = new SymbolIndex();
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    expect(hasUnresolvedAncestor(index, crossFileIndex, "App\\Models\\DoesNotExist")).toBe(false);
+  });
+
+  it("is true through a mixin, same as extends/traits", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument("file:///c.php", "<?php\nnamespace App;\n/**\n * @mixin \\Vendor\\Unindexed\n */\nclass C {}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    expect(hasUnresolvedAncestor(index, crossFileIndex, "App\\C")).toBe(true);
   });
 });

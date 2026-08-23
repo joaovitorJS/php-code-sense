@@ -1,7 +1,8 @@
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { DefinitionParams, Location } from "vscode-languageserver/node";
-import { classNameOf, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
+import { classNameOf, findIndexedDeclarationUri, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { SymbolIndex } from "../indexer/symbolIndex";
+import { resolveRenameHit } from "./rename";
 
 function resolveCrossFile(
   index: SymbolIndex,
@@ -82,6 +83,24 @@ export function createDefinitionHandler(
     }
 
     if (!hit) return undefined;
+
+    // A method-call (`$x->method()`/`$this->prop->method()`) needs
+    // receiver-type-aware resolution — `hit.name` alone is just the bare
+    // method name, and the naive same-file/cross-file lookups below match by
+    // *name*, not by *which class actually declares it*. Without this,
+    // `$this->service->destroy()` could jump to an unrelated `destroy()` on
+    // the current class itself, just because it happens to share the name.
+    // `resolveRenameHit` already does this resolution correctly (Fase 9.4) —
+    // reused as-is rather than duplicated. Once a position is confirmed to be
+    // a method-call reference this way, it's resolved via that path
+    // exclusively: if the receiver's type can't be determined, the correct
+    // outcome is "no definition", not silently falling through to a guess.
+    const renameHit = resolveRenameHit(index, crossFileIndex, uri, params.position, plugins, pluginContext);
+    if (renameHit?.target.kind === "method") {
+      const declarationUri = findIndexedDeclarationUri(index, renameHit.target.declaringFqn);
+      const declaration = declarationUri ? index.findDeclaration(declarationUri, renameHit.target.methodName, "method") : undefined;
+      return declarationUri && declaration ? { uri: declarationUri, range: declaration.nameRange } : undefined;
+    }
 
     const sameFileDeclaration = index.findDeclaration(uri, hit.name);
     if (sameFileDeclaration) return { uri, range: sameFileDeclaration.nameRange };

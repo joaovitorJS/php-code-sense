@@ -216,3 +216,50 @@ export function receiverClassFqn(
   const type = inferVariableTypeAtPosition(symbolIndex, crossFileIndex, fileIndex, variableName, position, containerClassName, 0, plugins, pluginContext);
   return type?.kind === "class" ? type.name : undefined;
 }
+
+/**
+ * A method-call reference's receiver class FQN, whichever of the two shapes
+ * `walk.ts` was able to capture it as (`receiverVariableName` — any plain
+ * `$variable`, including `$this` itself — or `receiverThisPropertyName` —
+ * `$this->prop`, one level). `undefined` for anything neither captured (a
+ * chained call, a property access not rooted at `$this`, ...) — the caller
+ * should treat that as "can't resolve", never guess. Shared by every
+ * provider that needs a method-call's receiver type (diagnostics, rename,
+ * document highlight, definition).
+ */
+export function resolveMethodCallReceiverFqn(
+  symbolIndex: SymbolIndex,
+  crossFileIndex: CrossFileIndex,
+  fileIndex: FileIndex,
+  reference: { receiverVariableName?: string; receiverThisPropertyName?: string; range: { start: Position }; containerClassName?: string },
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+): string | undefined {
+  if (reference.receiverVariableName) {
+    return receiverClassFqn(
+      symbolIndex,
+      crossFileIndex,
+      fileIndex,
+      reference.receiverVariableName,
+      reference.range.start,
+      reference.containerClassName,
+      plugins,
+      pluginContext,
+    );
+  }
+
+  if (reference.receiverThisPropertyName && reference.containerClassName) {
+    const selfFqn = resolveReferenceFqn(fileIndex, "self", reference.containerClassName);
+    const propertyType = findPropertyType(
+      symbolIndex,
+      crossFileIndex,
+      selfFqn,
+      reference.receiverThisPropertyName,
+      plugins,
+      pluginContext,
+    );
+    return classFqnOf(propertyType);
+  }
+
+  return undefined;
+}

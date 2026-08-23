@@ -5,10 +5,24 @@ import { provideManualHintVirtualMembers } from "./manualHints";
 import { provideEnvCompletionItems, provideRouteParameterCompletionItems, resolveLaravelMagicString } from "./magicHelpers";
 import { provideBladeCompletionItems, provideBladeDefinition } from "./blade";
 import { provideValidationRuleCompletionItems, provideValidationRuleHover } from "./validationRules";
+import { isLaravelHelperFunction } from "./helperFunctions";
 
 function resolveFacadeSymbol(reference: string, _from: SymbolLocation, context: PluginContext): Location | undefined {
   const targetFqn = resolveFacadeTargetClass(reference);
   return targetFqn ? context.findClassLocation(targetFqn) : undefined;
+}
+
+/**
+ * Bug fix: a Facade or a Laravel global helper function (`redirect()`,
+ * `view()`, `collect()`, ...) is a real, recognized reference even when its
+ * target (in `vendor/`) isn't indexed — `resolveFacadeSymbol` alone can't
+ * tell "not a Facade" apart from "is one, but unresolved" (both return
+ * `undefined`), which made every Facade *and* every Laravel helper call
+ * misfire as "not found" (Fase 7.2). This only needs the name lookup, not
+ * `context` at all.
+ */
+function recognizesReference(reference: string): boolean {
+  return resolveFacadeTargetClass(reference) !== undefined || isLaravelHelperFunction(reference);
 }
 
 /** Fase 10.4/10.5 combine in `env('...')` and validation-rule autocomplete alongside Blade's own variable completion — each contributor scopes itself, so concatenating is safe even outside any one's own context. */
@@ -60,4 +74,5 @@ export const laravelPlugin: FrameworkPlugin = {
   provideCompletionItems,
   provideHover,
   isCollectionElementAccessor: isEloquentCollectionElementAccessor,
+  recognizesReference,
 };

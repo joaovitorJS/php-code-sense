@@ -77,6 +77,44 @@ describe("createDocumentHighlightHandler", () => {
     expect(result).toContainEqual({ range: { start: { line: 2, character: 29 }, end: { line: 2, character: 33 } } });
   });
 
+  it("Bug fix: highlights $this->service->method() via the promoted property's real type, not a same-named method on the current class", () => {
+    const index = new SymbolIndex();
+    const serviceUri = "file:///AddressService.php";
+    const controllerUri = "file:///AddressController.php";
+
+    index.indexDocument(
+      parseDocument(serviceUri, "<?php\nnamespace App\\Services;\nclass AddressService {\n  public function destroy() {}\n}\n"),
+    );
+    index.indexDocument(
+      parseDocument(
+        controllerUri,
+        [
+          "<?php",
+          "namespace App\\Http\\Controllers;",
+          "use App\\Services\\AddressService;",
+          "class AddressController {",
+          "  public function __construct(public readonly AddressService $service) {}",
+          "  public function update() {",
+          "    $this->service->destroy();", // line 6 (0-based)
+          "  }",
+          "  public function destroy() {}", // an unrelated same-named method on THIS class
+          "}",
+        ].join("\n"),
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    // "    $this->service->destroy();" — cursor on "destroy" (column 20)
+    const result = createDocumentHighlightHandler(index, crossFileIndex)({
+      textDocument: { uri: controllerUri },
+      position: { line: 6, character: 22 },
+    });
+
+    // only the call site itself (in this file) — AddressService::destroy's own
+    // declaration lives in a different file, so it's not part of this result
+    expect(result).toEqual([{ range: { start: { line: 6, character: 20 }, end: { line: 6, character: 27 } } }]);
+  });
+
   it("scopes a variable's occurrences to its own enclosing function, marking the assignment as Write and every other occurrence as Read", () => {
     const index = new SymbolIndex();
     const uri = "file:///a.php";

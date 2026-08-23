@@ -8,7 +8,7 @@ import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
 import { createPluginContext } from "../pluginContext";
-import { inferVariableTypeAtPosition, receiverClassFqn } from "./propagation";
+import { inferVariableTypeAtPosition, receiverClassFqn, resolveMethodCallReceiverFqn } from "./propagation";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -163,6 +163,62 @@ describe("receiverClassFqn", () => {
     const crossFileIndex = new CrossFileIndex("/workspace", index, {});
 
     expect(receiverClassFqn(index, crossFileIndex, fileIndex, "undeclared", END, undefined)).toBeUndefined();
+  });
+});
+
+describe("resolveMethodCallReceiverFqn", () => {
+  it("resolves via receiverVariableName when set (delegating to receiverClassFqn)", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nclass Post {}\n$post = new Post();\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const fqn = resolveMethodCallReceiverFqn(index, crossFileIndex, fileIndex, {
+      receiverVariableName: "post",
+      range: { start: END },
+      containerClassName: undefined,
+    });
+    expect(fqn).toBe("Post");
+  });
+
+  it("resolves $this->service->method() via receiverThisPropertyName, reading a promoted constructor property's type", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(
+        URI,
+        "<?php\nnamespace App\\Http\\Controllers;\nuse App\\Services\\AddressService;\nclass AddressController {\n  public function __construct(public readonly AddressService $service) {}\n  public function destroy() {}\n}\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const fqn = resolveMethodCallReceiverFqn(index, crossFileIndex, fileIndex, {
+      receiverThisPropertyName: "service",
+      range: { start: END },
+      containerClassName: "AddressController",
+    });
+    expect(fqn).toBe("App\\Services\\AddressService");
+  });
+
+  it("returns undefined when neither receiverVariableName nor receiverThisPropertyName is set", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nclass C {}\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(resolveMethodCallReceiverFqn(index, crossFileIndex, fileIndex, { range: { start: END } })).toBeUndefined();
+  });
+
+  it("returns undefined when the promoted property's class isn't declared at all", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nclass C {\n  public function __construct(public readonly int $count) {}\n}\n"),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    const fqn = resolveMethodCallReceiverFqn(index, crossFileIndex, fileIndex, {
+      receiverThisPropertyName: "count",
+      range: { start: END },
+      containerClassName: "C",
+    });
+    expect(fqn).toBeUndefined();
   });
 });
 
