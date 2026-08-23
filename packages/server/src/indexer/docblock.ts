@@ -44,6 +44,15 @@ export interface DocBlock {
   templates: DocTemplateTag[];
   /** Fase 15 — bare (unresolved) names from every `@mixin` tag, in source order — a generic PHPStorm/phpDocumentor convention ("this class also has everything `X` has"), not a Laravel one; `hierarchy.ts`'s `getAllMembers` treats these as one more ancestor to walk, same as `extends`/`implements`/used traits. */
   mixins: string[];
+  /**
+   * Bug fix: the free-text description before the first `@tag` line, if any
+   * (e.g. `"Create an Inertia response."`) — shown in hover so a docblock's
+   * own prose is visible, not just structured `@param`/`@return` data, same
+   * as Intelephense/PHPStorm already do. Blank lines within it are preserved
+   * (paragraph breaks); leading/trailing blank lines are trimmed. `undefined`
+   * when the docblock has no prose at all (tags only, or empty).
+   */
+  summary?: string;
 }
 
 // One type "word": optional `?` nullable prefix, a name (namespaced via `\`), an
@@ -93,8 +102,20 @@ export function parseDocBlock(raw: string, startLine?: number): DocBlock {
   const strippedLines = stripDelimiters(raw);
   const rawLines = raw.split("\n");
 
+  const summaryLines: string[] = [];
+  let inSummary = true;
+
   for (let index = 0; index < strippedLines.length; index++) {
     const line = strippedLines[index];
+
+    if (inSummary) {
+      if (line.startsWith("@")) {
+        inSummary = false;
+      } else {
+        summaryLines.push(line);
+        continue;
+      }
+    }
 
     const param = PARAM_RE.exec(line);
     if (param) {
@@ -149,6 +170,9 @@ export function parseDocBlock(raw: string, startLine?: number): DocBlock {
       doc.mixins.push(mixin[1]);
     }
   }
+
+  const summary = summaryLines.join("\n").trim();
+  if (summary) doc.summary = summary;
 
   return doc;
 }

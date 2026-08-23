@@ -30,6 +30,28 @@ describe("walk", () => {
     expect(foo?.signature).toBe("function foo(): int");
   });
 
+  it("Bug fix: an untyped parameter's signature falls back to its matching @param docblock type", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass ResponseFactory {\n  /**\n   * @param array<array-key, mixed>|Arrayable $props\n   */\n  public function render(string $component, $props = []) {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+
+    const render = symbols.find((s) => s.name === "render");
+    expect(render?.signature).toBe("public function render(string $component, array<array-key, mixed>|Arrayable $props)");
+  });
+
+  it("a native type hint wins over a matching @param docblock type when both exist", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n  /**\n   * @param string $name\n   */\n  public function greet(int $name) {}\n}\n",
+    );
+    const { symbols } = walk(ast);
+
+    const greet = symbols.find((s) => s.name === "greet");
+    expect(greet?.signature).toBe("public function greet(int $name)");
+  });
+
   it("indexes a method with its containing class and visibility", () => {
     const { ast } = parseDocument("file:///test.php", SOURCE);
     const { symbols } = walk(ast);

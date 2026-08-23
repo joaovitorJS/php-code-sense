@@ -330,11 +330,18 @@ function nameListNodes(value: unknown): AnyNode[] {
   return Array.isArray(value) ? value.filter(isNode) : [];
 }
 
-function parameterSignature(param: unknown): string {
+// Bug fix: a param with no native type hint (`$props` in `render(string
+// $component, $props = [])`) but a matching `@param` docblock tag (a very
+// common real-world pattern — the real type is a union PHP's syntax can't
+// express, or the codebase predates native union types) previously showed
+// up bare in hover's signature line, even though `parametersOf` below
+// already resolves this same fallback for signature help. Native type wins
+// when both exist, matching `parametersOf`'s own "native preferred" rule.
+function parameterSignature(param: unknown, docBlock: DocBlock | undefined): string {
   if (!isNode(param)) return "";
   const info = nameOf(param.name, param);
-  const typeName = typeNameOf(param.type);
   const paramName = `$${info?.name ?? "?"}`;
+  const typeName = typeNameOf(param.type) ?? docBlock?.params.find((p) => p.name === paramName)?.type;
   return typeName ? `${typeName} ${paramName}` : paramName;
 }
 
@@ -381,8 +388,8 @@ function stringArrayLiteralOf(node: unknown): string[] | undefined {
   return values;
 }
 
-function functionSignature(name: string, node: AnyNode, kind: "function" | "method"): string {
-  const params = Array.isArray(node.arguments) ? node.arguments.map(parameterSignature).join(", ") : "";
+function functionSignature(name: string, node: AnyNode, kind: "function" | "method", docBlock: DocBlock | undefined): string {
+  const params = Array.isArray(node.arguments) ? node.arguments.map((param) => parameterSignature(param, docBlock)).join(", ") : "";
   const returnType = typeNameOf(node.type);
   const suffix = returnType ? `: ${returnType}` : "";
   if (kind === "method") {
@@ -726,7 +733,7 @@ export function walk(program: Program): WalkResult {
         nameRange: info.range,
         containerName,
         namespace,
-        signature: functionSignature(info.name, node, kind),
+        signature: functionSignature(info.name, node, kind, docBlock),
         modifiers: kind === "method" ? extractModifiers(node) : undefined,
         docBlock,
         parameters: parametersOf(node, docBlock),

@@ -44,6 +44,26 @@ describe("createHoverHandler", () => {
     });
   });
 
+  it("Bug fix: shows the docblock's own description below the signature, matching Intelephense/PHPStorm", () => {
+    const uri = "file:///documented.php";
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\n/**\n * Create an Inertia response.\n *\n * @param array $props\n */\nfunction render(string $component, array $props = []) {}\nrender('x');\n",
+      ),
+    );
+    const handler = createHoverHandler(index);
+
+    // "render('x');" on line 7 (0-based) — cursor on "render"
+    const result = handler({ textDocument: { uri }, position: { line: 7, character: 2 } });
+
+    expect(result?.contents).toEqual({
+      kind: "markdown",
+      value: "```php\nfunction render(string $component, array $props)\n```\n\nCreate an Inertia response.",
+    });
+  });
+
   it("returns undefined when nothing is under the cursor", () => {
     const handler = createHoverHandler(buildIndex());
     const result = handler({ textDocument: { uri: URI }, position: { line: 3, character: 0 } });
@@ -111,7 +131,10 @@ describe("createHoverHandler", () => {
 
     index.indexDocument(parseDocument(facadeUri, "<?php\nnamespace Inertia;\nclass Inertia {\n}\n"));
     index.indexDocument(
-      parseDocument(responseFactoryUri, "<?php\nnamespace Inertia;\nclass ResponseFactory {\n  public function render(string $component): void {}\n}\n"),
+      parseDocument(
+        responseFactoryUri,
+        "<?php\nnamespace Inertia;\nclass ResponseFactory {\n  /**\n   * Create an Inertia response.\n   */\n  public function render(string $component): void {}\n}\n",
+      ),
     );
     index.indexDocument(
       parseDocument(
@@ -131,6 +154,9 @@ describe("createHoverHandler", () => {
     // "    Inertia::render('x');" on line 5 — cursor on "render"
     const result = handler({ textDocument: { uri: controllerUri }, position: { line: 5, character: 16 } });
 
-    expect(result?.contents).toEqual({ kind: "markdown", value: "```php\npublic function render(string $component): void\n```" });
+    expect(result?.contents).toEqual({
+      kind: "markdown",
+      value: "```php\npublic function render(string $component): void\n```\n\nCreate an Inertia response.",
+    });
   });
 });

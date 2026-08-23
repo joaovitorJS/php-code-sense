@@ -2,12 +2,13 @@ import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { Hover, HoverParams, Position } from "vscode-languageserver/node";
 import type { CrossFileIndex } from "../indexer/crossFileIndex";
 import { isPositionInRange, type SymbolIndex } from "../indexer/symbolIndex";
+import type { IndexedSymbol } from "../indexer/walk";
 import { getAllMembers } from "../types/hierarchy";
 import { resolveMethodCallReceiverFqn, resolveStaticCallReceiverFqn } from "../types/propagation";
 
 /**
  * Bug fix: a method-call (`$x->method()`) or static-call (`Foo::bar()`)
- * reference's real declared signature, resolved the same receiver-aware way
+ * reference's real declared symbol, resolved the same receiver-aware way
  * Definition/SignatureHelp already do — without this, hovering such a
  * reference could only ever fall back to a same-file, name-only lookup
  * (below), which is both blind to any other file and liable to match an
@@ -15,14 +16,14 @@ import { resolveMethodCallReceiverFqn, resolveStaticCallReceiverFqn } from "../t
  * receiver can't be resolved or no matching member is found — same "no rich
  * content, not a guess" stance as everywhere else this resolution is used.
  */
-function crossFileMemberSignature(
+function crossFileMember(
   index: SymbolIndex,
   crossFileIndex: CrossFileIndex,
   uri: string,
   position: Position,
   plugins: readonly FrameworkPlugin[],
   pluginContext: PluginContext | undefined,
-): string | undefined {
+): IndexedSymbol | undefined {
   const fileIndex = index.getFileIndex(uri);
   const reference = fileIndex?.references.find(
     (ref) => (ref.kind === "method-call" || ref.kind === "static-call") && isPositionInRange(position, ref.range),
@@ -37,7 +38,13 @@ function crossFileMemberSignature(
 
   return getAllMembers(index, crossFileIndex, receiverFqn).find(
     (candidate) => candidate.symbol.kind === "method" && candidate.symbol.name === reference.name,
-  )?.symbol.signature;
+  )?.symbol;
+}
+
+/** Bug fix: appends a docblock's free-text description (if any) below the signature's own code block — matching Intelephense/PHPStorm, which show a method's prose, not just its bare signature. */
+function hoverMarkdown(text: string, summary: string | undefined): string {
+  const code = "```php\n" + text + "\n```";
+  return summary ? `${code}\n\n${summary}` : code;
 }
 
 /**
@@ -74,14 +81,13 @@ export function createHoverHandler(
 
     if (!hit) return undefined;
 
-    const crossFileSignature = crossFileIndex
-      ? crossFileMemberSignature(index, crossFileIndex, uri, params.position, plugins, pluginContext)
-      : undefined;
+    const crossFileSymbol = crossFileIndex ? crossFileMember(index, crossFileIndex, uri, params.position, plugins, pluginContext) : undefined;
     const declaration = index.findDeclaration(uri, hit.name);
-    const text = crossFileSignature ?? declaration?.signature ?? hit.name;
+    const symbol = crossFileSymbol ?? declaration;
+    const text = symbol?.signature ?? hit.name;
 
     return {
-      contents: { kind: "markdown", value: "```php\n" + text + "\n```" },
+      contents: { kind: "markdown", value: hoverMarkdown(text, symbol?.docBlock?.summary) },
       range: hit.range,
     };
   };

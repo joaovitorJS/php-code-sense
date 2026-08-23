@@ -56,9 +56,35 @@ describe("parseDocBlock", () => {
     expect(doc.methods).toEqual([{ isStatic: false, returnType: "string", name: "getName", params: "" }]);
   });
 
-  it("returns empty collections for a docblock with no recognized tags", () => {
+  it("returns empty collections (but a captured summary) for a docblock with no recognized tags", () => {
     const doc = parseDocBlock("/**\n * Just a description, no tags.\n */");
-    expect(doc).toEqual({ params: [], properties: [], methods: [], see: [], templates: [], mixins: [] });
+    expect(doc).toEqual({
+      params: [],
+      properties: [],
+      methods: [],
+      see: [],
+      templates: [],
+      mixins: [],
+      summary: "Just a description, no tags.",
+    });
+  });
+
+  it("Bug fix: captures a summary alongside real tags (the Inertia ResponseFactory::render() shape)", () => {
+    const doc = parseDocBlock(
+      "/**\n * Create an Inertia response.\n *\n * @param  array<array-key, mixed>|Arrayable<array-key, mixed>|ProvidesInertiaProperties  $props\n */",
+    );
+    expect(doc.summary).toBe("Create an Inertia response.");
+    expect(doc.params).toEqual([{ name: "$props", type: "array<array-key, mixed>|Arrayable<array-key, mixed>|ProvidesInertiaProperties" }]);
+  });
+
+  it("Bug fix: a multi-line/multi-paragraph summary preserves its internal blank line", () => {
+    const doc = parseDocBlock("/**\n * First paragraph.\n *\n * Second paragraph.\n *\n * @return void\n */");
+    expect(doc.summary).toBe("First paragraph.\n\nSecond paragraph.");
+  });
+
+  it("Bug fix: summary is undefined for a docblock with only tags, no prose", () => {
+    const doc = parseDocBlock("/**\n * @return void\n */");
+    expect(doc.summary).toBeUndefined();
   });
 
   it("Fase 14: reads a bare @template tag, with no bound", () => {
