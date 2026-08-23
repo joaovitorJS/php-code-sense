@@ -15,6 +15,7 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     relativePathOf: () => undefined,
     findEnclosingMethodName: () => undefined,
     getMethodReturnCall: () => undefined,
+    getMethodReturnClassConstant: () => undefined,
     getOwnMethodNames: () => [],
     findClosureCalls: () => [],
     listWorkspaceFiles: () => [],
@@ -94,6 +95,16 @@ describe("laravelPlugin", () => {
 
     const result = laravelPlugin.provideDefinition?.("file:///welcome.blade.php", { line: 0, character: 15 }, context);
     expect(result?.uri).toBe("file:///partials/footer.blade.php");
+  });
+
+  it("Bug fix: redirectStaticReceiverFqn forwards through a Facade's getFacadeAccessor(), for any package (not just the hardcoded core map)", () => {
+    const context = stubContext({
+      getMethodReturnClassConstant: (fqn, methodName) =>
+        fqn === "Inertia\\Inertia" && methodName === "getFacadeAccessor" ? "Inertia\\ResponseFactory" : undefined,
+    });
+
+    expect(laravelPlugin.redirectStaticReceiverFqn?.("Inertia\\Inertia", context)).toBe("Inertia\\ResponseFactory");
+    expect(laravelPlugin.redirectStaticReceiverFqn?.("App\\Models\\Post", context)).toBeUndefined();
   });
 
   it("provideCompletionItems suggests a Blade view's data variables", () => {

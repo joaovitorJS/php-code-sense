@@ -27,30 +27,43 @@ function isPlainPhpFile(fileName: string): boolean {
   return fileName.endsWith(".php") && !fileName.endsWith(".blade.php");
 }
 
+export interface FindPhpFilesOptions {
+  /**
+   * Bug fix: also walk `vendor/` at the workspace root, even though it's
+   * normally `.gitignore`d — opt-in, since a real Composer project's
+   * `vendor/` can hold thousands of files. Once inside `vendor/`, every
+   * `.gitignore` rule stops applying (nothing under it is treated as
+   * "ignored" anymore) — everywhere else in the workspace is unaffected.
+   */
+  includeVendor?: boolean;
+}
+
 /**
  * Walks the workspace tree collecting `.php` files, respecting the root
  * `.gitignore` (Fase 2.1 scope: nested `.gitignore` files are not merged in).
  */
-export function findPhpFiles(rootPath: string): string[] {
+export function findPhpFiles(rootPath: string, options: FindPhpFilesOptions = {}): string[] {
   const ig = loadRootIgnore(rootPath);
   const results: string[] = [];
 
-  function walkDir(dirPath: string): void {
+  function walkDir(dirPath: string, skipIgnore: boolean): void {
     for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
       if (entry.name === ".git") continue;
 
       const absolutePath = join(dirPath, entry.name);
-      if (ig.ignores(toIgnorePath(rootPath, absolutePath, entry.isDirectory()))) continue;
+      const isVendorRoot = Boolean(options.includeVendor) && dirPath === rootPath && entry.name === "vendor" && entry.isDirectory();
+
+      if (!skipIgnore && !isVendorRoot && ig.ignores(toIgnorePath(rootPath, absolutePath, entry.isDirectory()))) continue;
 
       if (entry.isDirectory()) {
-        walkDir(absolutePath);
+        walkDir(absolutePath, skipIgnore || isVendorRoot);
       } else if (entry.isFile() && isPlainPhpFile(entry.name)) {
         results.push(absolutePath);
       }
     }
   }
 
-  walkDir(rootPath);
+  walkDir(rootPath, false);
   return results;
 }
 
@@ -60,15 +73,15 @@ export function findPhpFiles(rootPath: string): string[] {
  * string concatenation so the URI matches what `TextDocuments` produces when
  * the same file is later opened in the editor — same map key, no duplicates.
  */
-export function indexWorkspace(rootPath: string, symbolIndex: SymbolIndex): void {
-  for (const filePath of findPhpFiles(rootPath)) {
+export function indexWorkspace(rootPath: string, symbolIndex: SymbolIndex, options: FindPhpFilesOptions = {}): void {
+  for (const filePath of findPhpFiles(rootPath, options)) {
     const uri = pathToFileURL(filePath).href;
     const text = readFileSync(filePath, "utf8");
     symbolIndex.indexDocument(parseDocument(uri, text));
   }
 }
 
-export interface IndexWorkspaceOptions {
+export interface IndexWorkspaceOptions extends FindPhpFilesOptions {
   /** A previously-persisted cache (Fase 8) — reused per file when still fresh, instead of reparsing. */
   cache?: Map<string, CacheEntry>;
   /** Called once per file that ends up indexed (cache-hit or freshly parsed), with the entry that should be persisted for next time. */
@@ -97,8 +110,8 @@ export async function indexWorkspaceInBackground(
   symbolIndex: SymbolIndex,
   options: IndexWorkspaceOptions = {},
 ): Promise<{ fileCount: number; cacheHits: number }> {
-  const { cache, onCacheEntry, onProgress, batchSize = DEFAULT_BATCH_SIZE } = options;
-  const filePaths = findPhpFiles(rootPath);
+  const { cache, onCacheEntry, onProgress, batchSize = DEFAULT_BATCH_SIZE, includeVendor } = options;
+  const filePaths = findPhpFiles(rootPath, { includeVendor });
   let cacheHits = 0;
 
   for (let i = 0; i < filePaths.length; i++) {

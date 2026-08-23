@@ -4,6 +4,7 @@ import { findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../in
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
 import type { CallSiteEntry, IndexedSymbol } from "../indexer/walk";
 import { getAllMembers } from "../types/hierarchy";
+import { redirectStaticReceiverFqn } from "../types/inference";
 import { formatType } from "../types/phpType";
 import { receiverClassFqn } from "../types/propagation";
 
@@ -58,7 +59,8 @@ export function resolveTargetSymbol(
 
   if (site.kind === "static-call" && site.receiverClassName) {
     const fqn = resolveReferenceFqn(fileIndex, site.receiverClassName, site.containerClassName);
-    return getAllMembers(symbolIndex, crossFileIndex, fqn).find(
+    const effectiveFqn = redirectStaticReceiverFqn(fqn, plugins, pluginContext);
+    return getAllMembers(symbolIndex, crossFileIndex, effectiveFqn).find(
       (member) => member.symbol.kind === "method" && member.symbol.name === site.calleeName,
     )?.symbol;
   }

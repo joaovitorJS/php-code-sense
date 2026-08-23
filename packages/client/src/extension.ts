@@ -20,7 +20,15 @@ interface InitializationOptions {
   telemetryEnabled?: boolean;
   formattingEnabled?: boolean;
   formatterPath?: string;
+  vendorIndexEnabled?: boolean;
 }
+
+/**
+ * Bug fix: must match `packages/server/src/index.ts`'s own `REINDEX_COMMAND`
+ * constant exactly — same "no shared TS import across the process boundary"
+ * reasoning as `InitializationOptions` above.
+ */
+const REINDEX_COMMAND = "phpCodeSense.reindexWorkspace";
 
 export function activate(context: vscode.ExtensionContext): void {
   const serverModule = context.asAbsolutePath(path.join("dist", "server", "index.js"));
@@ -44,6 +52,7 @@ export function activate(context: vscode.ExtensionContext): void {
     telemetryEnabled: settings.get<boolean>("telemetry.enabled", false),
     formattingEnabled: settings.get<boolean>("formatting.enabled", false),
     formatterPath: settings.get<string>("formatting.binaryPath", "") || undefined,
+    vendorIndexEnabled: settings.get<boolean>("vendor.indexEnabled", true),
   };
 
   const clientOptions: LanguageClientOptions = {
@@ -62,6 +71,13 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand("php-code-sense.restartServer", async () => {
       await client?.restart();
+    }),
+    // Bug fix: forwards to the server via the standard LSP `workspace/executeCommand`
+    // request (no bespoke protocol message, per CLAUDE.md §4) — lets a user
+    // force a fresh full workspace scan (e.g. right after turning on
+    // `phpCodeSense.vendor.indexEnabled`) without restarting the server.
+    vscode.commands.registerCommand("php-code-sense.reindexWorkspace", async () => {
+      await client?.sendRequest("workspace/executeCommand", { command: REINDEX_COMMAND });
     }),
   );
 

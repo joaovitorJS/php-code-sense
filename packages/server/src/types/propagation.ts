@@ -3,7 +3,14 @@ import type { Position } from "vscode-languageserver/node";
 import type { AssignmentSource } from "../indexer/walk";
 import { resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import { isPositionInRange, type FileIndex, type SymbolIndex } from "../indexer/symbolIndex";
-import { findMethodReturnType, findPropertyType, inferFunctionCallType, inferNewExpressionType, inferStaticMethodCallType } from "./inference";
+import {
+  findMethodReturnType,
+  findPropertyType,
+  inferFunctionCallType,
+  inferNewExpressionType,
+  inferStaticMethodCallType,
+  redirectStaticReceiverFqn,
+} from "./inference";
 import type { PhpType } from "./phpType";
 
 function isBeforeOrAt(a: Position, b: Position): boolean {
@@ -130,6 +137,10 @@ function resolveAssignmentSource(
       );
       return onType?.kind === "array" ? onType.itemType : undefined;
     }
+    case "classConstant":
+      // `X::class` is a string, never a real object — see `AssignmentSource`'s
+      // own doc comment for why this deliberately doesn't resolve to a class type.
+      return undefined;
     case "unknown":
       return undefined;
   }
@@ -262,4 +273,23 @@ export function resolveMethodCallReceiverFqn(
   }
 
   return undefined;
+}
+
+/**
+ * Bug fix: a static-call reference's (`Foo::bar()`) receiver class FQN,
+ * resolved via that file's own namespace/`use` table and, when a plugin
+ * recognizes it (e.g. a Laravel Facade), redirected to the class its real
+ * members actually live on. Shared by `definition.ts` and `hover.ts` — the
+ * two providers that resolve a static-call reference directly (rather than
+ * through a `CallSiteEntry`, which `signatureHelp.ts`/`inlayHint.ts` use).
+ */
+export function resolveStaticCallReceiverFqn(
+  fileIndex: FileIndex,
+  reference: { receiverClassName?: string; containerClassName?: string },
+  plugins: readonly FrameworkPlugin[] = [],
+  pluginContext?: PluginContext,
+): string | undefined {
+  if (!reference.receiverClassName) return undefined;
+  const fqn = resolveReferenceFqn(fileIndex, reference.receiverClassName, reference.containerClassName);
+  return redirectStaticReceiverFqn(fqn, plugins, pluginContext);
 }

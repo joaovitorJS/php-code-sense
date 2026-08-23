@@ -59,6 +59,40 @@ describe("createSignatureHelpHandler", () => {
     expect(help?.signatures[0]?.label).toContain("find");
   });
 
+  it("Bug fix: a Facade-like static call's parameters redirect through a plugin's redirectStaticReceiverFqn to the real target's method", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///inertia.php", "<?php\nnamespace Inertia;\nclass Inertia {\n}\n"));
+    index.indexDocument(
+      parseDocument(
+        "file:///responseFactory.php",
+        "<?php\nnamespace Inertia;\nclass ResponseFactory {\n  public function render(string $component) {}\n}\n",
+      ),
+    );
+    index.indexDocument(
+      parseDocument(URI, ["<?php", "namespace App;", "use Inertia\\Inertia;", "Inertia::render();"].join("\n")),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const facadeRedirectPlugin = {
+      name: "fake-facade",
+      redirectStaticReceiverFqn: (fqn: string) => (fqn === "Inertia\\Inertia" ? "Inertia\\ResponseFactory" : undefined),
+    };
+
+    // "Inertia::render();" on line 3 — cursor inside the parens
+    const help = createSignatureHelpHandler(index, crossFileIndex, [facadeRedirectPlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
+    })({ textDocument: { uri: URI }, position: { line: 3, character: 17 } });
+
+    expect(help?.signatures[0]?.parameters?.[0]?.label).toBe("string $component");
+  });
+
   it("resolves a `new` expression to its constructor's parameters", () => {
     const { index, crossFileIndex } = buildIndex("<?php\nclass Post {\n  public function __construct(string $title) {}\n}\nnew Post();\n");
     const help = createSignatureHelpHandler(index, crossFileIndex)({ textDocument: { uri: URI }, position: { line: 4, character: 9 } });

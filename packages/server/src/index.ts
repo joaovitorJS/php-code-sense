@@ -54,6 +54,18 @@ const STUBS_ROOT = resolveStubsRoot(__dirname);
 const REINDEX_DEBOUNCE_MS = 200;
 
 /**
+ * Bug fix: a manually-triggered full workspace rescan (`workspace/executeCommand`,
+ * LSP's own standard mechanism for a custom action — no bespoke protocol
+ * message needed, per CLAUDE.md §4). This exact string must match
+ * `packages/client/package.json`'s command contribution and `extension.ts`'s
+ * forwarding call — there's no shared package between them to import a
+ * constant from without giving the client a real dependency on server-side
+ * code, so it's kept as a plain literal on both sides, same as
+ * `php-code-sense.restartServer` already is.
+ */
+const REINDEX_COMMAND = "phpCodeSense.reindexWorkspace";
+
+/**
  * Starts the language server. Framework plugins (e.g. Laravel) must already be
  * registered via `registerPlugin` by the time this runs — from a *separate*
  * composition root (this module must never import a plugin itself, CLAUDE.md
@@ -122,6 +134,7 @@ export function startServer(): void {
         typeDefinitionProvider: true,
         declarationProvider: true,
         typeHierarchyProvider: true,
+        executeCommandProvider: { commands: [REINDEX_COMMAND] },
       },
     };
   });
@@ -167,53 +180,73 @@ export function startServer(): void {
     cacheFilePath = config.cacheEnabled && config.cacheDir ? join(config.cacheDir, "index-cache.json") : undefined;
     if (cacheFilePath) cache = loadCache(cacheFilePath);
 
-    // Fase 8: populate the index from disk in the background, batched so the
-    // single-threaded server keeps answering LSP requests throughout instead
-    // of blocking entirely until a large workspace finishes scanning. A
-    // `$/progress` report (the LSP's own primitive for this — VSCode renders
-    // it on the status bar with no client-side change needed) signals the
-    // window where providers may still answer "not found" for not-yet-indexed
-    // symbols.
-    void (async () => {
-      const startedAt = Date.now();
-      let totalFiles = 0;
-      let totalCacheHits = 0;
-
-      for (const root of workspaceRoots) {
-        const progress = await connection.window.createWorkDoneProgress();
-        progress.begin("PHP Code Sense: indexing workspace", 0);
-        const result = await indexWorkspaceInBackground(root, symbolIndex, {
-          cache,
-          onCacheEntry: (uri, entry) => cache.set(uri, entry),
-          onProgress: (done, total) => progress.report(Math.round((done / total) * 100), `${done}/${total}`),
-        });
-        progress.done();
-        totalFiles += result.fileCount;
-        totalCacheHits += result.cacheHits;
-      }
-
-      telemetry.workspaceIndexed(Date.now() - startedAt, totalFiles, totalCacheHits);
-      pruneAndSaveCache();
-
-      // Bug fix: a document opened *while* the background scan was still
-      // running (the common case — a real editor session opens files right
-      // after startup, long before a big workspace finishes indexing) could
-      // get diagnostics computed against a still-incomplete index, wrongly
-      // flagging a genuinely-real class/function as missing simply because
-      // its file hadn't been scanned yet. Nothing previously re-checked that
-      // once the scan actually finished — re-publishing for every currently
-      // open document now guarantees a final, correct pass, rather than
-      // relying on an open document happening to be re-edited afterwards.
-      for (const document of documents.all()) publishDiagnostics(document.uri);
-    })().catch((error) => {
+    // Fase 8: populate the index from disk in the background — see
+    // `runFullWorkspaceScan` below.
+    void runFullWorkspaceScan().catch((error) => {
       connection.console.warn(`Fase 8: background workspace indexing failed: ${error}`);
     });
   });
+
+  /**
+   * Fase 8: scans every workspace root in the background, batched so the
+   * single-threaded server keeps answering LSP requests throughout instead
+   * of blocking entirely until a large workspace finishes scanning. A
+   * `$/progress` report (the LSP's own primitive for this — VSCode renders
+   * it on the status bar with no client-side change needed) signals the
+   * window where providers may still answer "not found" for not-yet-indexed
+   * symbols.
+   *
+   * Bug fix: also the implementation behind the `phpCodeSense.reindexWorkspace`
+   * command (`onExecuteCommand` below) — re-running the *exact* same scan on
+   * demand, rather than a separate one-off routine, is what lets a user
+   * turn `vendorIndexEnabled` on mid-session and actually get `vendor/`
+   * indexed without restarting the server.
+   */
+  async function runFullWorkspaceScan(): Promise<void> {
+    const startedAt = Date.now();
+    let totalFiles = 0;
+    let totalCacheHits = 0;
+
+    for (const root of workspaceRoots) {
+      const progress = await connection.window.createWorkDoneProgress();
+      progress.begin("PHP Code Sense: indexing workspace", 0);
+      const result = await indexWorkspaceInBackground(root, symbolIndex, {
+        cache,
+        includeVendor: config.vendorIndexEnabled,
+        onCacheEntry: (uri, entry) => cache.set(uri, entry),
+        onProgress: (done, total) => progress.report(Math.round((done / total) * 100), `${done}/${total}`),
+      });
+      progress.done();
+      totalFiles += result.fileCount;
+      totalCacheHits += result.cacheHits;
+    }
+
+    telemetry.workspaceIndexed(Date.now() - startedAt, totalFiles, totalCacheHits);
+    pruneAndSaveCache();
+
+    // Bug fix: a document opened *while* the background scan was still
+    // running (the common case — a real editor session opens files right
+    // after startup, long before a big workspace finishes indexing) could
+    // get diagnostics computed against a still-incomplete index, wrongly
+    // flagging a genuinely-real class/function as missing simply because
+    // its file hadn't been scanned yet. Nothing previously re-checked that
+    // once the scan actually finished — re-publishing for every currently
+    // open document now guarantees a final, correct pass, rather than
+    // relying on an open document happening to be re-edited afterwards.
+    for (const document of documents.all()) publishDiagnostics(document.uri);
+  }
 
   // Fase 8: best-effort — persists whatever `reindex()` touched after the
   // initial scan. A forced kill of the process can skip this, same accepted
   // limitation as any local cache keyed off a graceful shutdown.
   connection.onShutdown(() => pruneAndSaveCache());
+
+  // Bug fix: lets a user force a fresh full workspace scan on demand (e.g.
+  // right after turning `vendorIndexEnabled` on, or if they suspect the
+  // index has gone stale) without restarting the whole server process.
+  connection.onExecuteCommand(async (params) => {
+    if (params.command === REINDEX_COMMAND) await runFullWorkspaceScan();
+  });
 
   // Fase 7.1/7.2: pushed after every (re)index — not requested by the client,
   // so no capability flag is needed, just `connection.sendDiagnostics`.
@@ -297,7 +330,18 @@ export function startServer(): void {
   documents.onDidChangeContent((event) => reindexDebouncer.schedule(event.document.uri, event.document));
   documents.onDidClose((event) => {
     reindexDebouncer.cancel(event.document.uri);
-    symbolIndex.removeDocument(event.document.uri);
+    // Bug fix: closing a buffer isn't the file leaving the workspace —
+    // Go to Definition (into a project file *or* a vendor/ one, once vendor
+    // indexing is on) typically opens a single "preview" tab that VS Code
+    // closes/replaces on the next navigation. `removeDocument` here used to
+    // delete that file's symbols from the *whole workspace index*, not just
+    // stop live-buffer tracking — everything that depended on it (any
+    // cross-file resolution into that exact file) broke the moment its tab
+    // closed, even though the initial workspace scan had already indexed it
+    // independently of any editor being open. Re-indexing from the closing
+    // document's own last-known text instead keeps that data intact, exactly
+    // as if the file had never been opened at all.
+    symbolIndex.indexDocument(parseDocument(event.document.uri, event.document.getText()));
     connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
   });
 
@@ -312,7 +356,7 @@ export function startServer(): void {
   });
   connection.onHover((params) => {
     const { plugins, pluginContext } = activePlugins();
-    return createHoverHandler(symbolIndex, plugins, pluginContext)(params);
+    return createHoverHandler(symbolIndex, plugins, pluginContext, crossFileIndex)(params);
   });
   connection.onReferences((params) =>
     createReferencesHandler(symbolIndex)(params),

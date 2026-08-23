@@ -162,6 +162,33 @@ describe("createPluginContext", () => {
     expect(context.getMethodReturnCall("App\\Models\\DoesNotExist", "comments")).toBeUndefined();
   });
 
+  it("Bug fix: getMethodReturnClassConstant resolves a `return X::class;` method body to X's real FQN, via that file's own imports", () => {
+    const uri = "file:///inertia.php";
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        uri,
+        "<?php\nnamespace Inertia;\nuse Illuminate\\Support\\Facades\\Facade;\nclass Inertia extends Facade {\n  protected static function getFacadeAccessor() {\n    return ResponseFactory::class;\n  }\n}\n",
+      ),
+    );
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.getMethodReturnClassConstant("Inertia\\Inertia", "getFacadeAccessor")).toBe("Inertia\\ResponseFactory");
+  });
+
+  it("getMethodReturnClassConstant is undefined for a method that doesn't exist, or whose body isn't a bare `X::class`", () => {
+    const uri = "file:///a.php";
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(uri, "<?php\nnamespace App\\Models;\nclass Post {\n  public function title() {\n    return 'x';\n  }\n}\n"),
+    );
+    const context = createPluginContext(index, new CrossFileIndex("/workspace", index, {}));
+
+    expect(context.getMethodReturnClassConstant("App\\Models\\Post", "title")).toBeUndefined();
+    expect(context.getMethodReturnClassConstant("App\\Models\\Post", "getFacadeAccessor")).toBeUndefined();
+    expect(context.getMethodReturnClassConstant("App\\Models\\DoesNotExist", "getFacadeAccessor")).toBeUndefined();
+  });
+
   it("Fase 15: findClosureCalls aggregates column-defining calls from a Schema::create closure", () => {
     const index = new SymbolIndex();
     index.indexDocument(

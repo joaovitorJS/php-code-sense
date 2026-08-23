@@ -8,7 +8,7 @@ import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
 import { createPluginContext } from "../pluginContext";
-import { inferVariableTypeAtPosition, receiverClassFqn, resolveMethodCallReceiverFqn } from "./propagation";
+import { inferVariableTypeAtPosition, receiverClassFqn, resolveMethodCallReceiverFqn, resolveStaticCallReceiverFqn } from "./propagation";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -42,6 +42,14 @@ describe("inferVariableTypeAtPosition", () => {
       kind: "scalar",
       name: "string",
     });
+  });
+
+  it("Bug fix: `$x = Foo::class;` never resolves to a class type — X::class is a string, not an instance of Foo", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nclass Foo {}\n$x = Foo::class;\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", END)).toBeUndefined();
   });
 
   it("propagates a literal's scalar type", () => {
@@ -219,6 +227,38 @@ describe("resolveMethodCallReceiverFqn", () => {
       containerClassName: "C",
     });
     expect(fqn).toBeUndefined();
+  });
+});
+
+describe("Bug fix: resolveStaticCallReceiverFqn", () => {
+  it("resolves a plain static receiver via the file's own namespace/use table", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nnamespace App;\nuse App\\Models\\Post;\nPost::find();\n"),
+    );
+
+    expect(resolveStaticCallReceiverFqn(fileIndex, { receiverClassName: "Post" })).toBe("App\\Models\\Post");
+  });
+
+  it("returns undefined when receiverClassName is unset", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\n"));
+
+    expect(resolveStaticCallReceiverFqn(fileIndex, {})).toBeUndefined();
+  });
+
+  it("redirects through a plugin's redirectStaticReceiverFqn (e.g. a Facade), when one is registered", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(
+      parseDocument(URI, "<?php\nnamespace App;\nuse Inertia\\Inertia;\nInertia::render();\n"),
+    );
+    const plugins: FrameworkPlugin[] = [
+      { name: "fake-facade", redirectStaticReceiverFqn: (fqn) => (fqn === "Inertia\\Inertia" ? "Inertia\\ResponseFactory" : undefined) },
+    ];
+    const pluginContext = {} as PluginContext;
+
+    const fqn = resolveStaticCallReceiverFqn(fileIndex, { receiverClassName: "Inertia" }, plugins, pluginContext);
+    expect(fqn).toBe("Inertia\\ResponseFactory");
   });
 });
 

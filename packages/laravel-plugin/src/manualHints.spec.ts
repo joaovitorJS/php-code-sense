@@ -15,6 +15,7 @@ function stubContext(overrides: Partial<PluginContext>): PluginContext {
     relativePathOf: () => undefined,
     findEnclosingMethodName: () => undefined,
     getMethodReturnCall: () => undefined,
+    getMethodReturnClassConstant: () => undefined,
     getOwnMethodNames: () => [],
     findClosureCalls: () => [],
     listWorkspaceFiles: () => [],

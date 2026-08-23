@@ -133,6 +133,40 @@ describe("createCompletionHandler", () => {
     expect(items.map((i) => i.label).sort()).toEqual(["ROLE_ADMIN", "count", "find"]);
   });
 
+  it("Bug fix: a Facade-like class's `Foo::` completion redirects through a plugin's redirectStaticReceiverFqn to the real target's static members", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///inertia.php", "<?php\nnamespace Inertia;\nclass Inertia {\n}\n"));
+    index.indexDocument(
+      parseDocument(
+        "file:///responseFactory.php",
+        "<?php\nnamespace Inertia;\nclass ResponseFactory {\n  public static function render(): void {}\n}\n",
+      ),
+    );
+    const source = ["<?php", "namespace App;", "use Inertia\\Inertia;", "Inertia::"].join("\n");
+    index.indexDocument(parseDocument(URI, source));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const facadeRedirectPlugin = {
+      name: "fake-facade",
+      redirectStaticReceiverFqn: (fqn: string) => (fqn === "Inertia\\Inertia" ? "Inertia\\ResponseFactory" : undefined),
+    };
+
+    const lines = source.split("\n");
+    const handler = createCompletionHandler(index, () => lines[3], crossFileIndex, [facadeRedirectPlugin], {
+      findClassLocation: () => undefined,
+      isSameOrDescendantOf: () => false,
+      getSuperclassFqn: () => undefined,
+      getPropertyStringArrayValues: () => undefined,
+      findCallArgumentReferences: () => [],
+      resolveWorkspaceFile: () => undefined,
+      getCallDataKeys: () => [],
+      getDocumentText: () => undefined,
+      relativePathOf: () => undefined,
+    });
+    const items = handler({ textDocument: { uri: URI }, position: { line: 3, character: lines[3].length } });
+
+    expect(items.map((i) => i.label)).toEqual(["render"]);
+  });
+
   it("suggests static members via `self::` from inside the declaring class itself", () => {
     const index = new SymbolIndex();
     index.indexDocument(

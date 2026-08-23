@@ -1,7 +1,9 @@
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import type { DefinitionParams, Location } from "vscode-languageserver/node";
 import { classNameOf, findIndexedDeclarationUri, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
-import type { SymbolIndex } from "../indexer/symbolIndex";
+import { isPositionInRange, type SymbolIndex } from "../indexer/symbolIndex";
+import { getAllMembers } from "../types/hierarchy";
+import { resolveStaticCallReceiverFqn } from "../types/propagation";
 import { resolveRenameHit } from "./rename";
 
 function resolveCrossFile(
@@ -99,6 +101,31 @@ export function createDefinitionHandler(
     if (renameHit?.target.kind === "method") {
       const declarationUri = findIndexedDeclarationUri(index, renameHit.target.declaringFqn);
       const declaration = declarationUri ? index.findDeclaration(declarationUri, renameHit.target.methodName, "method") : undefined;
+      return declarationUri && declaration ? { uri: declarationUri, range: declaration.nameRange } : undefined;
+    }
+
+    // Bug fix: a static call (`Foo::bar()`) needs the same receiver-aware
+    // resolution as a method-call, but isn't recognized by `resolveRenameHit`
+    // (renaming one would also need `rename.ts`'s own replacement loop updated
+    // in lockstep — out of scope here, this only ever affects read-only
+    // navigation) — so it's resolved directly from `fileIndex.references`
+    // instead, mirroring the same "receiver couldn't resolve → no definition,
+    // never fall through to a guess" stance.
+    const fileIndex = crossFileIndex ? index.getFileIndex(uri) : undefined;
+    const staticCallReference = fileIndex?.references.find(
+      (ref) => ref.kind === "static-call" && isPositionInRange(params.position, ref.range),
+    );
+    if (staticCallReference) {
+      const receiverFqn = resolveStaticCallReceiverFqn(fileIndex!, staticCallReference, plugins, pluginContext);
+      const member = receiverFqn
+        ? getAllMembers(index, crossFileIndex!, receiverFqn).find(
+            (candidate) => candidate.symbol.kind === "method" && candidate.symbol.name === staticCallReference.name,
+          )
+        : undefined;
+      if (!member) return undefined;
+
+      const declarationUri = findIndexedDeclarationUri(index, member.declaringFqn);
+      const declaration = declarationUri ? index.findDeclaration(declarationUri, staticCallReference.name, "method") : undefined;
       return declarationUri && declaration ? { uri: declarationUri, range: declaration.nameRange } : undefined;
     }
 

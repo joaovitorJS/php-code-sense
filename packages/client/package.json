@@ -17,6 +17,10 @@
       {
         "command": "php-code-sense.restartServer",
         "title": "PHP Code Sense: Restart Language Server"
+      },
+      {
+        "command": "php-code-sense.reindexWorkspace",
+        "title": "PHP Code Sense: Reindex Workspace"
       }
     ],
     "configuration": {
@@ -41,6 +45,11 @@
           "type": "string",
           "default": "",
           "description": "Caminho explícito pro binário formatador (Pint ou PHP-CS-Fixer), para projetos com vendor-dir não padrão. Deixe em branco para detectar automaticamente vendor/bin/pint e vendor/bin/php-cs-fixer (requer 'PHP Code Sense: Restart Language Server' para aplicar)."
+        },
+        "phpCodeSense.vendor.indexEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Também indexa vendor/ (classes de pacotes de terceiros, incluindo o próprio framework Laravel), para hover/go-to-definition/parâmetros reais em Facades, Model, etc. Pode deixar a indexação inicial mais lenta em projetos com vendor/ grande — desligue aqui se isso for um problema. Requer 'PHP Code Sense: Restart Language Server' para aplicar."
         }
       }
     }

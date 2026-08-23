@@ -25,6 +25,22 @@ function recognizesReference(reference: string): boolean {
   return resolveFacadeTargetClass(reference) !== undefined || isLaravelHelperFunction(reference);
 }
 
+/**
+ * Bug fix: generic Facade proxying — any class (core Laravel, or a
+ * third-party package like `inertiajs/inertia-laravel`) that declares a
+ * `getFacadeAccessor(): string { return X::class; }` method forwards its
+ * static calls to `X`'s real members, per Laravel's own Facade convention.
+ * Unlike `resolveFacadeTargetClass`'s hardcoded map (kept as-is for the
+ * "don't false-flag as an error" diagnostic, which needs an answer even when
+ * `vendor/` isn't indexed), this reads the *actual* indexed source — so it
+ * only ever "switches on" once `phpCodeSense.vendor.indexEnabled` makes the
+ * Facade subclass itself indexed, but then works for literally any Facade,
+ * not just the ~30 core ones the map knows about.
+ */
+function redirectStaticReceiverFqn(fqn: string, context: PluginContext): string | undefined {
+  return context.getMethodReturnClassConstant(fqn, "getFacadeAccessor");
+}
+
 /** Fase 10.4/10.5 combine in `env('...')` and validation-rule autocomplete alongside Blade's own variable completion — each contributor scopes itself, so concatenating is safe even outside any one's own context. */
 function provideCompletionItems(uri: string, position: Position, context: PluginContext): CompletionItem[] {
   return [
@@ -75,4 +91,5 @@ export const laravelPlugin: FrameworkPlugin = {
   provideHover,
   isCollectionElementAccessor: isEloquentCollectionElementAccessor,
   recognizesReference,
+  redirectStaticReceiverFqn,
 };

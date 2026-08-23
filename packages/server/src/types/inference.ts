@@ -98,6 +98,25 @@ function resolveVirtualMemberType(
   return undefined;
 }
 
+/**
+ * Bug fix: lets a plugin redirect a static-access receiver to the class whose
+ * real members should actually be resolved instead — e.g. a Laravel Facade
+ * (`Inertia::render()`) forwards to whatever `getFacadeAccessor()` names
+ * (`Inertia\ResponseFactory`), not the Facade class itself, which typically
+ * declares no real members of its own at all. Applied unconditionally inside
+ * `findMethodReturnType`/`findPropertyType` (shared by both static-call and
+ * instance-call resolution) since an ordinary class colliding with this exact
+ * convention (a plugin recognizing it as "redirect-worthy") is never expected.
+ */
+export function redirectStaticReceiverFqn(fqn: string, plugins: readonly FrameworkPlugin[], pluginContext: PluginContext | undefined): string {
+  if (!pluginContext) return fqn;
+  for (const plugin of plugins) {
+    const redirected = plugin.redirectStaticReceiverFqn?.(fqn, pluginContext);
+    if (redirected) return redirected;
+  }
+  return fqn;
+}
+
 function targetFileAndContainer(
   symbolIndex: SymbolIndex,
   crossFileIndex: CrossFileIndex,
@@ -126,8 +145,9 @@ export function findMethodReturnType(
   pluginContext?: PluginContext,
   receiverTypeArguments: readonly PhpType[] = [],
 ): PhpType | undefined {
-  const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, fqn);
-  if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, fqn, methodName, "method");
+  const effectiveFqn = redirectStaticReceiverFqn(fqn, plugins, pluginContext);
+  const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, effectiveFqn);
+  if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, effectiveFqn, methodName, "method");
 
   const containerSymbol = targetFile.symbols.find(
     (symbol) => !symbol.containerName && symbol.name === containerShortName,
@@ -137,12 +157,12 @@ export function findMethodReturnType(
   const method = targetFile.symbols.find(
     (symbol) => symbol.kind === "method" && symbol.containerName === containerShortName && symbol.name === methodName,
   );
-  if (method?.returnType) return resolveSelfStatic(substituteTemplate(method.returnType, templates, receiverTypeArguments), fqn);
+  if (method?.returnType) return resolveSelfStatic(substituteTemplate(method.returnType, templates, receiverTypeArguments), effectiveFqn);
 
   const magicMethod = containerSymbol?.docBlock?.methods.find((m) => m.name === methodName);
-  if (magicMethod) return resolveSelfStatic(substituteTemplate(parseType(magicMethod.returnType), templates, receiverTypeArguments), fqn);
+  if (magicMethod) return resolveSelfStatic(substituteTemplate(parseType(magicMethod.returnType), templates, receiverTypeArguments), effectiveFqn);
 
-  return resolveVirtualMemberType(plugins, pluginContext, fqn, methodName, "method");
+  return resolveVirtualMemberType(plugins, pluginContext, effectiveFqn, methodName, "method");
 }
 
 /**
@@ -160,8 +180,9 @@ export function findPropertyType(
   pluginContext?: PluginContext,
   receiverTypeArguments: readonly PhpType[] = [],
 ): PhpType | undefined {
-  const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, fqn);
-  if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, fqn, propertyName, "property");
+  const effectiveFqn = redirectStaticReceiverFqn(fqn, plugins, pluginContext);
+  const { targetFile, containerShortName } = targetFileAndContainer(symbolIndex, crossFileIndex, effectiveFqn);
+  if (!targetFile) return resolveVirtualMemberType(plugins, pluginContext, effectiveFqn, propertyName, "property");
 
   const containerSymbol = targetFile.symbols.find(
     (symbol) => !symbol.containerName && symbol.name === containerShortName,
@@ -176,7 +197,7 @@ export function findPropertyType(
   const magicProperty = containerSymbol?.docBlock?.properties.find((p) => p.name === `$${propertyName}`);
   if (magicProperty) return substituteTemplate(parseType(magicProperty.type), templates, receiverTypeArguments);
 
-  return resolveVirtualMemberType(plugins, pluginContext, fqn, propertyName, "property");
+  return resolveVirtualMemberType(plugins, pluginContext, effectiveFqn, propertyName, "property");
 }
 
 /**

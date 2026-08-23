@@ -7,6 +7,7 @@ const ALL_OFF = {
   telemetryEnabled: false,
   formattingEnabled: false,
   formatterPath: undefined,
+  vendorIndexEnabled: false,
 };
 
 describe("parseInitializationOptions", () => {
@@ -47,5 +48,13 @@ describe("parseInitializationOptions", () => {
 
   it("Fase 17.2: falls back to safe defaults when formatting fields have the wrong type", () => {
     expect(parseInitializationOptions({ formattingEnabled: "yes", formatterPath: 123 })).toEqual(ALL_OFF);
+  });
+
+  it("Bug fix: picks up vendorIndexEnabled when well-formed", () => {
+    expect(parseInitializationOptions({ vendorIndexEnabled: true })).toEqual({ ...ALL_OFF, vendorIndexEnabled: true });
+  });
+
+  it("Bug fix: falls back to false for vendorIndexEnabled when the wrong type", () => {
+    expect(parseInitializationOptions({ vendorIndexEnabled: "yes" })).toEqual(ALL_OFF);
   });
 });

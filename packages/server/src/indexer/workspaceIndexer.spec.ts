@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CacheEntry } from "../cache/diskCache";
 import type { FileIndex } from "./symbolIndex";
-import { indexWorkspace, indexWorkspaceInBackground } from "./workspaceIndexer";
+import { findPhpFiles, indexWorkspace, indexWorkspaceInBackground } from "./workspaceIndexer";
 import { SymbolIndex } from "./symbolIndex";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
@@ -40,6 +40,24 @@ describe("indexWorkspace against fixtures/minimal-laravel-app", () => {
     expect(index.getFileIndex(uriFor("composer.json"))).toBeUndefined();
     expect(index.getFileIndex(uriFor("resources/views/welcome.blade.php"))).toBeUndefined();
   });
+
+  it("Bug fix: includeVendor opts back into vendor/, without disturbing the rest of .gitignore", () => {
+    const withVendor = findPhpFiles(FIXTURE_ROOT, { includeVendor: true });
+    expect(withVendor).toContain(`${FIXTURE_ROOT}/vendor/some-package/src/Ignored.php`);
+    // still respects .gitignore for anything else it might list (unaffected by this option)
+    expect(withVendor).toContain(`${FIXTURE_ROOT}/app/Models/Post.php`);
+  });
+
+  it("Bug fix: findPhpFiles still excludes vendor/ by default", () => {
+    const withoutVendor = findPhpFiles(FIXTURE_ROOT);
+    expect(withoutVendor).not.toContain(`${FIXTURE_ROOT}/vendor/some-package/src/Ignored.php`);
+  });
+
+  it("Bug fix: indexWorkspace's includeVendor option indexes vendor/ too", () => {
+    const index = new SymbolIndex();
+    indexWorkspace(FIXTURE_ROOT, index, { includeVendor: true });
+    expect(index.getFileIndex(uriFor("vendor/some-package/src/Ignored.php"))).toBeDefined();
+  });
 });
 
 function fakeFileIndex(uri: string): FileIndex {
@@ -66,6 +84,12 @@ describe("indexWorkspaceInBackground", () => {
     const syncUris = syncIndex.allFileIndexes().map((f) => f.uri).sort();
     const asyncUris = asyncIndex.allFileIndexes().map((f) => f.uri).sort();
     expect(asyncUris).toEqual(syncUris);
+  });
+
+  it("Bug fix: includeVendor also opts indexWorkspaceInBackground into vendor/", async () => {
+    const index = new SymbolIndex();
+    await indexWorkspaceInBackground(FIXTURE_ROOT, index, { includeVendor: true });
+    expect(index.getFileIndex(uriFor("vendor/some-package/src/Ignored.php"))).toBeDefined();
   });
 
   it("reports fileCount and reindexes everything as a cache miss when no cache is given", async () => {

@@ -4,6 +4,7 @@ import { CLASSLIKE_KINDS, classNameOf, fqnOf, resolveReferenceFqn, type CrossFil
 import type { SymbolIndex } from "../indexer/symbolIndex";
 import type { IndexedSymbol, SymbolKind } from "../indexer/walk";
 import { getAllMembers, isSameOrDescendantOf } from "../types/hierarchy";
+import { redirectStaticReceiverFqn } from "../types/inference";
 import { inferVariableTypeAtPosition } from "../types/propagation";
 
 function virtualMemberCompletionItem(member: VirtualMember, declaringFqn: string): CompletionItem {
@@ -173,7 +174,7 @@ function suggestStaticMembers(
   if (!fileIndex) return [];
 
   const containerClassName = index.findEnclosingClassName(uri, position);
-  const fqn = resolveReferenceFqn(fileIndex, className, containerClassName);
+  const fqn = redirectStaticReceiverFqn(resolveReferenceFqn(fileIndex, className, containerClassName), plugins, pluginContext);
   const targetUri = crossFileIndex.findDeclarationUri(fqn);
   const targetFile = targetUri ? index.getFileIndex(targetUri) : undefined;
 

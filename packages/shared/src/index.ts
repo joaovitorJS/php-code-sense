@@ -73,6 +73,16 @@ export interface PluginContext {
    */
   getMethodReturnCall(fqn: string, methodName: string): { calleeMethodName: string; firstArgumentClassName?: string } | undefined;
   /**
+   * Bug fix: when `fqn`'s method `methodName` has a body that's just a single
+   * `return X::class;`, `X`'s FQN (already resolved via that file's own
+   * namespace/`use` table) — `undefined` for any other method shape (multiple
+   * statements, not a bare `::class` constant, method not found). Same
+   * "purely syntactic fact" philosophy as `getMethodReturnCall` — recognizing
+   * that this method is named `getFacadeAccessor` and what that implies is
+   * entirely up to the plugin.
+   */
+  getMethodReturnClassConstant(fqn: string, methodName: string): string | undefined;
+  /**
    * Fase 15: every inner call captured from a closure passed as the last
    * argument to a call whose own short name is one of `outerCalleeNames` and
    * whose first argument is `outerFirstArgument`, across the whole indexed
@@ -147,4 +157,13 @@ export interface FrameworkPlugin {
    * already means both "not a Facade" *and* "is one, but unresolved".
    */
   recognizesReference?(reference: string, context: PluginContext): boolean;
+  /**
+   * Bug fix: when `fqn` is used as a static-access receiver (`Foo::bar()`),
+   * the class whose real members should be resolved instead — e.g. a Laravel
+   * Facade forwards to whatever `getFacadeAccessor()` names, since the Facade
+   * class itself typically declares no real members of its own at all.
+   * `undefined` when this plugin has no opinion (resolution proceeds against
+   * `fqn` itself, unchanged).
+   */
+  redirectStaticReceiverFqn?(fqn: string, context: PluginContext): string | undefined;
 }

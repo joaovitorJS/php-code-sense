@@ -1,3 +1,4 @@
+import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "../parser/parseDocument";
@@ -5,7 +6,7 @@ import { SymbolIndex } from "../indexer/symbolIndex";
 import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { loadComposerAutoload } from "../indexer/composerAutoload";
 import { indexWorkspace } from "../indexer/workspaceIndexer";
-import { inferFunctionCallType, inferNewExpressionType, inferStaticMethodCallType } from "./inference";
+import { inferFunctionCallType, inferNewExpressionType, inferStaticMethodCallType, redirectStaticReceiverFqn } from "./inference";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -100,6 +101,28 @@ describe("inferStaticMethodCallType", () => {
     expect(inferStaticMethodCallType(index, crossFileIndex, fileIndex, "User", "missing")).toBeUndefined();
   });
 
+  it("Bug fix: redirects a Facade-like static call through a plugin's redirectStaticReceiverFqn to the real target class's method", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(parseDocument("file:///inertia.php", "<?php\nnamespace Inertia;\nclass Inertia {\n}\n"));
+    index.indexDocument(
+      parseDocument(
+        "file:///responseFactory.php",
+        "<?php\nnamespace Inertia;\nclass ResponseFactory {\n  public function render(): self { return $this; }\n}\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const controllerFile = index.indexDocument(
+      parseDocument("file:///controller.php", "<?php\nnamespace App;\nuse Inertia\\Inertia;\n"),
+    );
+    const plugins: FrameworkPlugin[] = [
+      { name: "fake-facade", redirectStaticReceiverFqn: (fqn) => (fqn === "Inertia\\Inertia" ? "Inertia\\ResponseFactory" : undefined) },
+    ];
+    const pluginContext = {} as PluginContext;
+
+    const type = inferStaticMethodCallType(index, crossFileIndex, controllerFile, "Inertia", "render", undefined, plugins, pluginContext);
+    expect(type).toEqual({ kind: "class", name: "Inertia\\ResponseFactory" });
+  });
+
   it("infers Post::find()'s type against the real fixture (magic @method from IDE-helper docblock)", () => {
     const index = new SymbolIndex();
     indexWorkspace(FIXTURE_ROOT, index);
@@ -112,5 +135,24 @@ describe("inferStaticMethodCallType", () => {
 
     const type = inferStaticMethodCallType(index, crossFileIndex, controllerFile!, "Post", "find");
     expect(type).toEqual({ kind: "class", name: "App\\Models\\Post" });
+  });
+});
+
+describe("Bug fix: redirectStaticReceiverFqn", () => {
+  it("passes fqn through unchanged when no plugin (or pluginContext) is given", () => {
+    expect(redirectStaticReceiverFqn("App\\Models\\Post", [])).toBe("App\\Models\\Post");
+  });
+
+  it("passes fqn through unchanged when no plugin redirects it", () => {
+    const plugins: FrameworkPlugin[] = [{ name: "fake", redirectStaticReceiverFqn: () => undefined }];
+    expect(redirectStaticReceiverFqn("App\\Models\\Post", plugins, {} as PluginContext)).toBe("App\\Models\\Post");
+  });
+
+  it("uses the first plugin that redirects", () => {
+    const plugins: FrameworkPlugin[] = [
+      { name: "a", redirectStaticReceiverFqn: () => undefined },
+      { name: "b", redirectStaticReceiverFqn: (fqn) => (fqn === "Inertia\\Inertia" ? "Inertia\\ResponseFactory" : undefined) },
+    ];
+    expect(redirectStaticReceiverFqn("Inertia\\Inertia", plugins, {} as PluginContext)).toBe("Inertia\\ResponseFactory");
   });
 });

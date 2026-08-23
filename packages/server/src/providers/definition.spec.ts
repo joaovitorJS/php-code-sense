@@ -300,4 +300,55 @@ describe("createDefinitionHandler", () => {
 
     expect(result?.uri).toBe(serviceUri);
   });
+
+  it("Bug fix: Foo::bar() jumps to bar()'s real declaration — static calls previously had no clickable reference at all", () => {
+    const index = new SymbolIndex();
+    const targetUri = "file:///Target.php";
+    const callerUri = "file:///Caller.php";
+
+    index.indexDocument(parseDocument(targetUri, "<?php\nnamespace App;\nclass Target {\n  public static function bar() {}\n}\n"));
+    index.indexDocument(
+      parseDocument(
+        callerUri,
+        ["<?php", "namespace App;", "class Caller {", "  public function f() {", "    Target::bar();", "  }", "}"].join("\n"),
+      ),
+    );
+
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const handler = createDefinitionHandler(index, crossFileIndex);
+
+    // "    Target::bar();" on line 4 — cursor on "bar"
+    const result = handler({ textDocument: { uri: callerUri }, position: { line: 4, character: 14 } });
+
+    expect(result?.uri).toBe(targetUri);
+  });
+
+  it("Bug fix: a Facade-like static call redirects through a plugin's redirectStaticReceiverFqn to the real target class's method", () => {
+    const index = new SymbolIndex();
+    const facadeUri = "file:///Inertia.php";
+    const responseFactoryUri = "file:///ResponseFactory.php";
+    const controllerUri = "file:///Controller.php";
+
+    index.indexDocument(parseDocument(facadeUri, "<?php\nnamespace Inertia;\nclass Inertia {\n}\n"));
+    index.indexDocument(parseDocument(responseFactoryUri, "<?php\nnamespace Inertia;\nclass ResponseFactory {\n  public function render() {}\n}\n"));
+    index.indexDocument(
+      parseDocument(
+        controllerUri,
+        ["<?php", "namespace App;", "use Inertia\\Inertia;", "class Controller {", "  public function create() {", "    Inertia::render();", "  }", "}"].join("\n"),
+      ),
+    );
+
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const pluginContext = createPluginContext(index, crossFileIndex);
+    const facadeRedirectPlugin = {
+      name: "fake-facade",
+      redirectStaticReceiverFqn: (fqn: string) => (fqn === "Inertia\\Inertia" ? "Inertia\\ResponseFactory" : undefined),
+    };
+    const handler = createDefinitionHandler(index, crossFileIndex, [facadeRedirectPlugin], pluginContext);
+
+    // "    Inertia::render();" on line 5 — cursor on "render"
+    const result = handler({ textDocument: { uri: controllerUri }, position: { line: 5, character: 16 } });
+
+    expect(result?.uri).toBe(responseFactoryUri);
+  });
 });

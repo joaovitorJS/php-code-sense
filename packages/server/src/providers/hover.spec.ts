@@ -1,7 +1,9 @@
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "../parser/parseDocument";
+import { CrossFileIndex } from "../indexer/crossFileIndex";
 import { SymbolIndex } from "../indexer/symbolIndex";
+import { createPluginContext } from "../pluginContext";
 import { createHoverHandler } from "./hover";
 
 const URI = "file:///test.php";
@@ -64,5 +66,71 @@ describe("createHoverHandler", () => {
 
     const result = handler({ textDocument: { uri: URI }, position: { line: 6, character: 12 } });
     expect(result?.contents).toEqual({ kind: "markdown", value: "```php\nfunction bar(int $x): int\n```" });
+  });
+
+  it("Bug fix: $this->service->method() shows the SERVICE's real signature, not a same-named method on the current class", () => {
+    const index = new SymbolIndex();
+    const serviceUri = "file:///AddressService.php";
+    const controllerUri = "file:///AddressController.php";
+
+    index.indexDocument(
+      parseDocument(serviceUri, "<?php\nnamespace App\\Services;\nclass AddressService {\n  public function destroy(): void {}\n}\n"),
+    );
+    index.indexDocument(
+      parseDocument(
+        controllerUri,
+        [
+          "<?php",
+          "namespace App\\Http\\Controllers;",
+          "use App\\Services\\AddressService;",
+          "class AddressController {",
+          "  public function __construct(public readonly AddressService $service) {}",
+          "  public function update() {",
+          "    $this->service->destroy();",
+          "  }",
+          "  public function destroy(): int {}", // same-named method on the CURRENT class — must not win
+          "}",
+        ].join("\n"),
+      ),
+    );
+
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const handler = createHoverHandler(index, [], undefined, crossFileIndex);
+
+    // "    $this->service->destroy();" on line 6 — cursor on "destroy"
+    const result = handler({ textDocument: { uri: controllerUri }, position: { line: 6, character: 22 } });
+
+    expect(result?.contents).toEqual({ kind: "markdown", value: "```php\npublic function destroy(): void\n```" });
+  });
+
+  it("Bug fix: a Facade-like static call's hover redirects through a plugin's redirectStaticReceiverFqn to the real target's signature", () => {
+    const index = new SymbolIndex();
+    const facadeUri = "file:///Inertia.php";
+    const responseFactoryUri = "file:///ResponseFactory.php";
+    const controllerUri = "file:///Controller.php";
+
+    index.indexDocument(parseDocument(facadeUri, "<?php\nnamespace Inertia;\nclass Inertia {\n}\n"));
+    index.indexDocument(
+      parseDocument(responseFactoryUri, "<?php\nnamespace Inertia;\nclass ResponseFactory {\n  public function render(string $component): void {}\n}\n"),
+    );
+    index.indexDocument(
+      parseDocument(
+        controllerUri,
+        ["<?php", "namespace App;", "use Inertia\\Inertia;", "class Controller {", "  public function create() {", "    Inertia::render('x');", "  }", "}"].join("\n"),
+      ),
+    );
+
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const pluginContext = createPluginContext(index, crossFileIndex);
+    const facadeRedirectPlugin: FrameworkPlugin = {
+      name: "fake-facade",
+      redirectStaticReceiverFqn: (fqn) => (fqn === "Inertia\\Inertia" ? "Inertia\\ResponseFactory" : undefined),
+    };
+    const handler = createHoverHandler(index, [facadeRedirectPlugin], pluginContext, crossFileIndex);
+
+    // "    Inertia::render('x');" on line 5 — cursor on "render"
+    const result = handler({ textDocument: { uri: controllerUri }, position: { line: 5, character: 16 } });
+
+    expect(result?.contents).toEqual({ kind: "markdown", value: "```php\npublic function render(string $component): void\n```" });
   });
 });

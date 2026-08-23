@@ -5,7 +5,7 @@ import { resolveBareNameFqn } from "./nameResolution";
 import { parseType, type PhpType } from "../types/phpType";
 
 export type SymbolKind = "class" | "interface" | "trait" | "enum" | "function" | "method" | "property" | "constant" | "variable";
-export type ReferenceKind = "call" | "name" | "variable" | "string-argument" | "method-call" | "use-import" | "include-path";
+export type ReferenceKind = "call" | "name" | "variable" | "string-argument" | "method-call" | "static-call" | "use-import" | "include-path";
 
 export interface SymbolModifiers {
   visibility?: "public" | "protected" | "private";
@@ -133,6 +133,15 @@ export interface ReferenceEntry {
    */
   receiverThisPropertyName?: string;
   /**
+   * Bug fix — only for `kind: "static-call"` (`Foo::method()`) — the bare
+   * class name on the left of `::` (a class name, or `self`/`static`/
+   * `parent`), same restriction `CallSiteEntry.receiverClassName` already
+   * accepts for signature help. Lets Go to Definition/hover resolve the
+   * receiver's real class the same way a method-call's receiver already does,
+   * instead of leaving every static call's method name entirely unclickable.
+   */
+  receiverClassName?: string;
+  /**
    * Fase 15 — only for `kind: "string-argument"`, when this call is itself
    * chained onto another call (`Route::get('/posts/{id}', ...)->name('posts.show')`
    * — the `'posts.show'` entry's callee is `.name`, whose receiver `.what` is
@@ -182,6 +191,16 @@ export type AssignmentSource =
   | { kind: "new"; className: string }
   | { kind: "functionCall"; functionName: string }
   | { kind: "staticMethodCall"; className: string; methodName: string }
+  /**
+   * Bug fix — `X::class` on its own (not as a call/argument): a bare class-name
+   * *string* magic constant, never a real object. Deliberately never resolved
+   * to `{kind: "class", name: X}` by general variable-type propagation (that
+   * would incorrectly make `$class->` suggest `X`'s members, when `$class` is
+   * actually just a string) — only readable via the dedicated
+   * `PluginContext.getMethodReturnClassConstant` fact-read (e.g. a Facade's
+   * `getFacadeAccessor(): string { return Foo::class; }`).
+   */
+  | { kind: "classConstant"; className: string }
   | { kind: "variable"; variableName: string }
   | {
       kind: "methodCall";
@@ -944,6 +963,26 @@ export function walk(program: Program): WalkResult {
     });
   }
 
+  // `Foo::bar()` — the method name (`callee.offset`) as its own reference,
+  // mirroring `visitMethodCall` above. Skips the `Foo::class` shape (no
+  // parens, never reaches `visitCall` at all) — this only ever sees a real
+  // call, so `offset.name` is always a method name here, never `"class"`.
+  function visitStaticMethodCall(staticlookup: AnyNode): void {
+    const offset = staticlookup.offset;
+    if (!isNode(offset) || offset.kind !== "identifier" || typeof offset.name !== "string" || !offset.loc) return;
+
+    const receiverClassName = bareReceiverClassName(staticlookup.what);
+    if (!receiverClassName) return;
+
+    references.push({
+      name: offset.name,
+      range: toRange(offset.loc),
+      kind: "static-call",
+      containerClassName: currentClassName,
+      receiverClassName,
+    });
+  }
+
   // Fase 9.3: the call site itself (range/arguments), regardless of callee
   // shape — pushed alongside whatever `ReferenceEntry` the shape already
   // produces, never replacing it.
@@ -975,6 +1014,7 @@ export function walk(program: Program): WalkResult {
           receiverVariableName: isNode(receiver) && receiver.kind === "variable" && typeof receiver.name === "string" ? receiver.name : undefined,
         });
       } else if (isNode(callee) && callee.kind === "staticlookup") {
+        visitStaticMethodCall(callee);
         pushCallSite(node, "static-call", isNode(callee.offset) ? nodeName(callee.offset) : undefined, {
           receiverClassName: bareReceiverClassName(callee.what),
         });
@@ -1058,6 +1098,10 @@ export function walk(program: Program): WalkResult {
       }
       case "offsetlookup":
         return { kind: "arrayAccess", on: describeAssignmentSource(node.what) };
+      case "staticlookup": {
+        const className = classConstantNameOf(node);
+        return className ? { kind: "classConstant", className } : { kind: "unknown" };
+      }
       default:
         return { kind: "unknown" };
     }

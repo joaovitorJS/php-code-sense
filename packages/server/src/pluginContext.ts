@@ -134,6 +134,22 @@ export function createPluginContext(
       };
     },
 
+    getMethodReturnClassConstant(fqn: string, methodName: string): string | undefined {
+      const declarationUri = crossFileIndex.findDeclarationUri(fqn);
+      const fileIndex = declarationUri ? symbolIndex.getFileIndex(declarationUri) : undefined;
+      if (!fileIndex) return undefined;
+
+      const containerShortName = classNameOf(fqn.replace(/^\\/, ""));
+      const method = fileIndex.symbols.find(
+        (symbol) => symbol.kind === "method" && symbol.containerName === containerShortName && symbol.name === methodName,
+      );
+
+      const returnExpression = method?.returnExpression;
+      if (!returnExpression || returnExpression.kind !== "classConstant") return undefined;
+
+      return resolveReferenceFqn(fileIndex, returnExpression.className);
+    },
+
     findClosureCalls(outerCalleeNames, outerFirstArgument) {
       return symbolIndex.findClosureCalls(outerCalleeNames, outerFirstArgument);
     },

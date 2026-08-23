@@ -687,6 +687,37 @@ describe("walk", () => {
     expect(references.some((r) => r.kind === "method-call" && r.name === "save" && r.receiverVariableName === "post")).toBe(true);
   });
 
+  it("Bug fix: Foo::bar() captures the method name (bar) as its own static-call reference, tagging the receiver class name — previously unclickable", () => {
+    const { ast } = parseDocument("file:///test.php", "<?php\nPost::find(1);\n");
+    const { references } = walk(ast);
+
+    const ref = references.find((r) => r.kind === "static-call" && r.name === "find");
+    expect(ref?.receiverClassName).toBe("Post");
+  });
+
+  it("Bug fix: static-call reference resolves self/static/parent the same way a static-call callSite already does", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass C {\n  public function m() {\n    self::a();\n    static::b();\n    parent::c();\n  }\n}\n",
+    );
+    const { references } = walk(ast);
+
+    expect(references.find((r) => r.kind === "static-call" && r.name === "a")?.receiverClassName).toBe("self");
+    expect(references.find((r) => r.kind === "static-call" && r.name === "b")?.receiverClassName).toBe("static");
+    expect(references.find((r) => r.kind === "static-call" && r.name === "c")?.receiverClassName).toBe("parent");
+  });
+
+  it("Bug fix: X::class as a bare method return expression is a classConstant, not a class type — a Facade's getFacadeAccessor() convention", () => {
+    const { ast } = parseDocument(
+      "file:///test.php",
+      "<?php\nclass Inertia {\n  protected static function getFacadeAccessor() {\n    return ResponseFactory::class;\n  }\n}\n",
+    );
+    const { symbols } = walk(ast);
+
+    const method = symbols.find((s) => s.name === "getFacadeAccessor");
+    expect(method?.returnExpression).toEqual({ kind: "classConstant", className: "ResponseFactory" });
+  });
+
   it("Fase 9.6: captures each name in a class's `implements` clause as its own navigable reference", () => {
     const { ast } = parseDocument("file:///test.php", "<?php\nclass Post implements Sluggable, Searchable {}\n");
     const { references } = walk(ast);

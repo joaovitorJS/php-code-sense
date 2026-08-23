@@ -7,6 +7,17 @@ export interface InitializationOptions {
   formattingEnabled?: boolean;
   /** Fase 17.2 — explicit override for a non-standard `vendor/bin/` layout; auto-detection (Pint, then PHP-CS-Fixer) is tried first when unset. */
   formatterPath?: string;
+  /**
+   * Bug fix: opt-in — also scan `vendor/` at the workspace root during
+   * indexing (normally excluded, same `.gitignore`-respecting rule as
+   * everything else). Off by default: a real Composer project's `vendor/`
+   * can hold thousands of files, and most workspaces never need to look
+   * inside it (hover/definition/diagnostics all degrade gracefully without
+   * it — this only trades startup/memory cost for real data on third-party
+   * classes, e.g. actually seeing Eloquent's `Model` or a package's own
+   * Facade target).
+   */
+  vendorIndexEnabled?: boolean;
 }
 
 export interface ResolvedConfig {
@@ -15,6 +26,7 @@ export interface ResolvedConfig {
   telemetryEnabled: boolean;
   formattingEnabled: boolean;
   formatterPath?: string;
+  vendorIndexEnabled: boolean;
 }
 
 /** Normalizes `params.initializationOptions` into safe defaults — a missing, malformed, or wrong-typed payload never breaks server boot, it just falls back to everything off. */
@@ -27,5 +39,6 @@ export function parseInitializationOptions(raw: unknown): ResolvedConfig {
     telemetryEnabled: options.telemetryEnabled === true,
     formattingEnabled: options.formattingEnabled === true,
     formatterPath: typeof options.formatterPath === "string" ? options.formatterPath : undefined,
+    vendorIndexEnabled: options.vendorIndexEnabled === true,
   };
 }
