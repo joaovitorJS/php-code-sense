@@ -108,6 +108,19 @@ describe("createHoverHandler", () => {
     expect(result?.contents).toEqual({ kind: "markdown", value: "```php\n@var App\\Post $post\n```" });
   });
 
+  it("Bug fix: hovering right on the assignment's own LHS (`$post` in `$post = new Post();`) also shows its type", () => {
+    const index = new SymbolIndex();
+    const uri = "file:///caller.php";
+    index.indexDocument(parseDocument(uri, "<?php\nnamespace App;\nclass Post {}\n$post = new Post();\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const handler = createHoverHandler(index, [], undefined, crossFileIndex);
+
+    // "$post = new Post();" on line 3 — cursor right on "$post" itself
+    const result = handler({ textDocument: { uri }, position: { line: 3, character: 2 } });
+
+    expect(result?.contents).toEqual({ kind: "markdown", value: "```php\n@var App\\Post $post\n```" });
+  });
+
   it("returns undefined when nothing is under the cursor", () => {
     const handler = createHoverHandler(buildIndex());
     const result = handler({ textDocument: { uri: URI }, position: { line: 3, character: 0 } });

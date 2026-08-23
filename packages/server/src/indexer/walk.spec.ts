@@ -996,6 +996,28 @@ describe("walk — generics/templates (Fase 14)", () => {
     expect(addComment?.parameters?.[0]?.type).toEqual({ kind: "class", name: "App\\Models\\Comment" });
   });
 
+  it("Bug fix: a fully-qualified (leading-backslash) @return type resolves as-is, not double-prefixed with the current namespace", () => {
+    const { ast } = parseDocument(
+      "file:///guard.php",
+      [
+        "<?php",
+        "namespace Illuminate\\Contracts\\Auth;",
+        "interface Guard {",
+        "  /**",
+        "   * @return \\Illuminate\\Contracts\\Auth\\Authenticatable|null",
+        "   */",
+        "  public function user();",
+        "}",
+      ].join("\n"),
+    );
+    const { symbols } = walk(ast);
+    const user = symbols.find((s) => s.name === "user");
+    expect(user?.returnType).toEqual({
+      kind: "union",
+      types: [{ kind: "class", name: "Illuminate\\Contracts\\Auth\\Authenticatable" }, { kind: "scalar", name: "null" }],
+    });
+  });
+
   describe("Fase 15: closureCalls", () => {
     it("captures each column-defining call inside a Schema::create closure, keeping only the innermost of each chain", () => {
       const { ast } = parseDocument(

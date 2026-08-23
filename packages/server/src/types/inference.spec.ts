@@ -78,6 +78,25 @@ describe("inferStaticMethodCallType", () => {
     });
   });
 
+  it("Bug fix: a fully-qualified @method docblock tag still resolves correctly (magic tags never namespace-resolve, so a stray leading backslash must still be stripped)", () => {
+    const index = new SymbolIndex();
+    index.indexDocument(
+      parseDocument(
+        "file:///post.php",
+        "<?php\nnamespace App\\Models;\n/**\n * @method static \\App\\Models\\Post find(int $id)\n */\nclass Post {}\n",
+      ),
+    );
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+    const controllerFile = index.indexDocument(
+      parseDocument("file:///controller.php", "<?php\nnamespace App;\nuse App\\Models\\Post;\n"),
+    );
+
+    expect(inferStaticMethodCallType(index, crossFileIndex, controllerFile, "Post", "find")).toEqual({
+      kind: "class",
+      name: "App\\Models\\Post",
+    });
+  });
+
   it("resolves parent:: to the base class's own method", () => {
     const index = new SymbolIndex();
     index.indexDocument(

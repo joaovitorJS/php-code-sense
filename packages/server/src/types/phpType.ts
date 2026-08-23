@@ -98,7 +98,7 @@ function parseBase(raw: string): PhpType {
   const generic = /^([\w\\]+)<(.+)>$/.exec(raw);
   if (generic) {
     const typeArguments = splitTopLevel(generic[2], ",").map((part) => parseType(part.trim()));
-    return { kind: "generic", base: generic[1].replace(/^\\/, ""), typeArguments };
+    return { kind: "generic", base: generic[1], typeArguments };
   }
 
   const lower = raw.toLowerCase();
@@ -120,7 +120,17 @@ function parseBase(raw: string): PhpType {
     default: {
       const scalar = SCALAR_ALIASES[lower];
       if (scalar) return { kind: "scalar", name: scalar };
-      return { kind: "class", name: raw.replace(/^\\/, "") };
+      // Bug fix: a leading `\` (a fully-qualified reference, e.g.
+      // `\Illuminate\Contracts\Auth\Authenticatable`) used to get stripped
+      // right here, before `walk.ts`'s `resolveDocClassNames` ever saw it —
+      // which relies on exactly that leading `\` to know "this is already
+      // absolute, don't prepend the current namespace." Losing it here made
+      // every absolute docblock class reference get double-prefixed instead
+      // (`Illuminate\Contracts\Auth\Illuminate\Contracts\Auth\Authenticatable`).
+      // Preserved as-is now; `stripLeadingBackslashes` below is for the one
+      // caller (`inference.ts`'s magic `@method`/`@property` tags) that
+      // never runs `resolveDocClassNames` at all and still needs it gone.
+      return { kind: "class", name: raw };
     }
   }
 }
@@ -150,6 +160,41 @@ export function parseType(raw: string): PhpType {
   }
 
   return parseBase(trimmed);
+}
+
+/**
+ * Bug fix: `parseType`/`parseBase` no longer strip a leading `\` themselves
+ * (see the comment in `parseBase`) — callers that go on to resolve class
+ * names against a file's own namespace/imports (`walk.ts`'s
+ * `resolveDocClassNames`) need to see it, to tell "already absolute" apart
+ * from "bare, relative to the current namespace." A caller that *doesn't* do
+ * that resolution at all (an IDE-helper magic `@method`/`@property` tag, or
+ * a plugin-supplied virtual member type — both conventionally already
+ * fully-qualified, with no namespace context available to resolve a bare
+ * name against anyway) needs this instead, to at least drop a stray leading
+ * `\` before display/comparison.
+ */
+export function stripLeadingBackslashes(type: PhpType): PhpType {
+  switch (type.kind) {
+    case "class":
+      return { kind: "class", name: type.name.replace(/^\\/, "") };
+    case "generic":
+      return { kind: "generic", base: type.base.replace(/^\\/, ""), typeArguments: type.typeArguments.map(stripLeadingBackslashes) };
+    case "array":
+      return {
+        kind: "array",
+        itemType: type.itemType && stripLeadingBackslashes(type.itemType),
+        keyType: type.keyType && stripLeadingBackslashes(type.keyType),
+      };
+    case "nullable":
+      return { kind: "nullable", inner: stripLeadingBackslashes(type.inner) };
+    case "union":
+      return { kind: "union", types: type.types.map(stripLeadingBackslashes) };
+    case "intersection":
+      return { kind: "intersection", types: type.types.map(stripLeadingBackslashes) };
+    default:
+      return type;
+  }
 }
 
 /** The inverse of `parseType` — mostly for hover/display, and to round-trip-verify parsing. */

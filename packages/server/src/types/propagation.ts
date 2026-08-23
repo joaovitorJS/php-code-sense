@@ -178,7 +178,18 @@ export function inferVariableTypeAtPosition(
   if (depth > MAX_DEPTH) return undefined;
 
   const assignmentCandidates = fileIndex.assignments
-    .filter((assignment) => assignment.variableName === variableName && isBeforeOrAt(assignment.range.end, position))
+    .filter(
+      (assignment) =>
+        assignment.variableName === variableName &&
+        // Bug fix: hovering exactly on an assignment's own LHS (`$user =
+        // ...`) used to resolve to nothing at all — the "after this
+        // assignment's own end" rule below is right for every *other*
+        // position (a variable's type from an assignment shouldn't count
+        // until the assignment has textually finished), but right at the
+        // LHS token itself, this exact assignment's own right-hand side is
+        // unambiguously what's being asked about.
+        (isBeforeOrAt(assignment.range.end, position) || isPositionInRange(position, assignment.variableRange)),
+    )
     .map((assignment) => ({
       start: assignment.range.end,
       resolve: (): PhpType | undefined =>

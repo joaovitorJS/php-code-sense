@@ -1,7 +1,8 @@
 import type { FrameworkPlugin, PluginContext } from "@php-code-sense/shared";
 import { classNameOf, findSymbolByFqn, resolveReferenceFqn, type CrossFileIndex } from "../indexer/crossFileIndex";
 import type { FileIndex, SymbolIndex } from "../indexer/symbolIndex";
-import { parseType, type PhpType } from "./phpType";
+import { getAllMembers } from "./hierarchy";
+import { parseType, stripLeadingBackslashes, type PhpType } from "./phpType";
 
 /**
  * `self`/`static` in a *declared* return type mean "the type actually being
@@ -93,7 +94,7 @@ function resolveVirtualMemberType(
     const member = (plugin.provideVirtualMembers?.(fqn, pluginContext) ?? []).find(
       (candidate) => candidate.kind === memberKind && candidate.name === memberName,
     );
-    if (member?.type) return resolveSelfStatic(parseType(member.type), fqn);
+    if (member?.type) return resolveSelfStatic(stripLeadingBackslashes(parseType(member.type)), fqn);
   }
   return undefined;
 }
@@ -131,10 +132,16 @@ function targetFileAndContainer(
 
 /**
  * A method declared on the class named by `fqn` — its own declared/docblock
- * return type (`self`/`static` resolved to `fqn` itself), or, if no real
- * method matches, the class's own IDE-helper style `@method` docblock tags
- * (Eloquent/Laravel magic statics/instance calls, e.g. `Post::find()`).
- * Shared by both the static-call case here and instance-call propagation (3.8).
+ * return type (`self`/`static` resolved to `fqn` itself), a real method
+ * inherited via `extends`/traits/`@mixin` (Bug fix: this used to only ever
+ * check `fqn`'s own file, missing e.g. `AuthManager`'s `@mixin \Guard` — a
+ * Facade like `Auth::user()` resolved fine for Definition/SignatureHelp,
+ * which already went through `getAllMembers`, but never for *type
+ * propagation*, so `$user = Auth::user();` never got a type at all), or —
+ * only once neither of those match — the class's own IDE-helper style
+ * `@method` docblock tags (Eloquent/Laravel magic statics/instance calls,
+ * e.g. `Post::find()`). Shared by both the static-call case here and
+ * instance-call propagation (3.8).
  */
 export function findMethodReturnType(
   symbolIndex: SymbolIndex,
@@ -154,22 +161,24 @@ export function findMethodReturnType(
   );
   const templates = containerSymbol?.docBlock?.templates;
 
-  const method = targetFile.symbols.find(
-    (symbol) => symbol.kind === "method" && symbol.containerName === containerShortName && symbol.name === methodName,
-  );
+  const method = getAllMembers(symbolIndex, crossFileIndex, effectiveFqn).find(
+    (candidate) => candidate.symbol.kind === "method" && candidate.symbol.name === methodName,
+  )?.symbol;
   if (method?.returnType) return resolveSelfStatic(substituteTemplate(method.returnType, templates, receiverTypeArguments), effectiveFqn);
 
   const magicMethod = containerSymbol?.docBlock?.methods.find((m) => m.name === methodName);
-  if (magicMethod) return resolveSelfStatic(substituteTemplate(parseType(magicMethod.returnType), templates, receiverTypeArguments), effectiveFqn);
+  if (magicMethod) return resolveSelfStatic(substituteTemplate(stripLeadingBackslashes(parseType(magicMethod.returnType)), templates, receiverTypeArguments), effectiveFqn);
 
   return resolveVirtualMemberType(plugins, pluginContext, effectiveFqn, methodName, "method");
 }
 
 /**
  * A property declared on the class named by `fqn` — its own native/`@var`
- * type, or, if nothing matches, the class's own `@property`/`@property-read`
- * docblock tags (Eloquent/Laravel magic accessors). Used by 3.8's instance
- * property-access propagation.
+ * type, one inherited via `extends`/traits/`@mixin` (Bug fix: previously
+ * only ever checked `fqn`'s own file), or — only once neither of those
+ * match — the class's own `@property`/`@property-read` docblock tags
+ * (Eloquent/Laravel magic accessors). Used by 3.8's instance property-access
+ * propagation.
  */
 export function findPropertyType(
   symbolIndex: SymbolIndex,
@@ -189,13 +198,13 @@ export function findPropertyType(
   );
   const templates = containerSymbol?.docBlock?.templates;
 
-  const property = targetFile.symbols.find(
-    (symbol) => symbol.kind === "property" && symbol.containerName === containerShortName && symbol.name === propertyName,
-  );
+  const property = getAllMembers(symbolIndex, crossFileIndex, effectiveFqn).find(
+    (candidate) => candidate.symbol.kind === "property" && candidate.symbol.name === propertyName,
+  )?.symbol;
   if (property?.propertyType) return substituteTemplate(property.propertyType, templates, receiverTypeArguments);
 
   const magicProperty = containerSymbol?.docBlock?.properties.find((p) => p.name === `$${propertyName}`);
-  if (magicProperty) return substituteTemplate(parseType(magicProperty.type), templates, receiverTypeArguments);
+  if (magicProperty) return substituteTemplate(stripLeadingBackslashes(parseType(magicProperty.type)), templates, receiverTypeArguments);
 
   return resolveVirtualMemberType(plugins, pluginContext, effectiveFqn, propertyName, "property");
 }

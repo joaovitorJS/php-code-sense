@@ -30,15 +30,22 @@ function recognizesReference(reference: string): boolean {
  * third-party package like `inertiajs/inertia-laravel`) that declares a
  * `getFacadeAccessor(): string { return X::class; }` method forwards its
  * static calls to `X`'s real members, per Laravel's own Facade convention.
- * Unlike `resolveFacadeTargetClass`'s hardcoded map (kept as-is for the
- * "don't false-flag as an error" diagnostic, which needs an answer even when
- * `vendor/` isn't indexed), this reads the *actual* indexed source — so it
- * only ever "switches on" once `phpCodeSense.vendor.indexEnabled` makes the
- * Facade subclass itself indexed, but then works for literally any Facade,
- * not just the ~30 core ones the map knows about.
+ * This reads the *actual* indexed source, so it works for literally any
+ * Facade, not just the ~30 core ones `resolveFacadeTargetClass`'s hardcoded
+ * map knows about — but it can't handle a Facade whose accessor is a plain
+ * *string* container key rather than a `X::class` constant (e.g. `Auth`'s
+ * `getFacadeAccessor()` returns `'auth'`, resolved at runtime via Laravel's
+ * IoC container, which this project doesn't model at all). Falling back to
+ * the hardcoded map for exactly that case — matching by the Facade's own
+ * short class name — covers the single most common real-world one (`Auth`,
+ * `DB`, `Cache`, ...) without needing container-binding resolution.
  */
 function redirectStaticReceiverFqn(fqn: string, context: PluginContext): string | undefined {
-  return context.getMethodReturnClassConstant(fqn, "getFacadeAccessor");
+  const dynamic = context.getMethodReturnClassConstant(fqn, "getFacadeAccessor");
+  if (dynamic) return dynamic;
+
+  const shortName = fqn.split("\\").pop() ?? fqn;
+  return resolveFacadeTargetClass(shortName);
 }
 
 /** Fase 10.4/10.5 combine in `env('...')` and validation-rule autocomplete alongside Blade's own variable completion — each contributor scopes itself, so concatenating is safe even outside any one's own context. */

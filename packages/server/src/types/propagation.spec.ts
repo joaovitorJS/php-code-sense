@@ -121,6 +121,18 @@ describe("inferVariableTypeAtPosition", () => {
     });
   });
 
+  it("Bug fix: resolves the type right on an assignment's own LHS token (`$x` in `$x = ...`), not just after it", () => {
+    const index = new SymbolIndex();
+    const fileIndex = index.indexDocument(parseDocument(URI, "<?php\nnamespace App;\n$x = new Post();\n"));
+    const crossFileIndex = new CrossFileIndex("/workspace", index, {});
+
+    // line 2 (0-based): "$x = new Post();" — cursor right on "$x" itself, character 1 (inside "x")
+    expect(inferVariableTypeAtPosition(index, crossFileIndex, fileIndex, "x", { line: 2, character: 1 })).toEqual({
+      kind: "class",
+      name: "App\\Post",
+    });
+  });
+
   it("propagates through a method-call chain across files (`$post->author()->name`)", () => {
     const index = new SymbolIndex();
     index.indexDocument(

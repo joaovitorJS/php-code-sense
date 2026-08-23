@@ -107,6 +107,12 @@ describe("laravelPlugin", () => {
     expect(laravelPlugin.redirectStaticReceiverFqn?.("App\\Models\\Post", context)).toBeUndefined();
   });
 
+  it("Bug fix: redirectStaticReceiverFqn falls back to the hardcoded core map when getFacadeAccessor() isn't a bare X::class (e.g. Auth's string container key)", () => {
+    const context = stubContext({ getMethodReturnClassConstant: () => undefined });
+
+    expect(laravelPlugin.redirectStaticReceiverFqn?.("Illuminate\\Support\\Facades\\Auth", context)).toBe("Illuminate\\Auth\\AuthManager");
+  });
+
   it("provideCompletionItems suggests a Blade view's data variables", () => {
     const context = stubContext({
       getDocumentText: () => "{{ $ti",

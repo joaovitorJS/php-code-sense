@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "../parser/parseDocument";
 import { SymbolIndex } from "../indexer/symbolIndex";
-import { formatType, parseType } from "./phpType";
+import { formatType, parseType, stripLeadingBackslashes } from "./phpType";
 
 // CLAUDE.md rule 4: every new language feature needs a test running against
 // at least one fixture in fixtures/.
@@ -18,8 +18,14 @@ describe("parseType", () => {
     expect(parseType("boolean")).toEqual({ kind: "scalar", name: "bool" });
   });
 
-  it("parses a class name, stripping a leading backslash", () => {
-    expect(parseType("\\App\\Models\\Post")).toEqual({ kind: "class", name: "App\\Models\\Post" });
+  it("Bug fix: parses a class name, preserving a leading backslash as-is", () => {
+    // A leading `\` (a fully-qualified reference) is deliberately NOT
+    // stripped here anymore — `walk.ts`'s `resolveDocClassNames` relies on
+    // seeing it to know "already absolute, don't prepend the current
+    // namespace" (stripping it early caused every absolute docblock class
+    // reference to get double-prefixed instead). A caller with no namespace
+    // to resolve against (an IDE-helper magic tag) uses `stripLeadingBackslashes`.
+    expect(parseType("\\App\\Models\\Post")).toEqual({ kind: "class", name: "\\App\\Models\\Post" });
     expect(parseType("Post")).toEqual({ kind: "class", name: "Post" });
   });
 
@@ -77,9 +83,10 @@ describe("parseType", () => {
 
   it("Fase 14: parses a non-array generic (Base<Arg1, Arg2>), without modeling what the base type is", () => {
     expect(parseType("Collection<Post>")).toEqual({ kind: "generic", base: "Collection", typeArguments: [{ kind: "class", name: "Post" }] });
+    // Bug fix: a leading `\` on the generic's own base is preserved too, same reasoning as the plain-class case above.
     expect(parseType("\\App\\Support\\Map<string, int>")).toEqual({
       kind: "generic",
-      base: "App\\Support\\Map",
+      base: "\\App\\Support\\Map",
       typeArguments: [{ kind: "scalar", name: "string" }, { kind: "scalar", name: "int" }],
     });
   });
@@ -105,6 +112,33 @@ describe("parseType", () => {
         { kind: "scalar", name: "null" },
       ],
     });
+  });
+});
+
+describe("Bug fix: stripLeadingBackslashes", () => {
+  it("strips a leading backslash from a class name, recursively through union/nullable/array/generic", () => {
+    expect(stripLeadingBackslashes(parseType("\\App\\Models\\Post"))).toEqual({ kind: "class", name: "App\\Models\\Post" });
+    expect(stripLeadingBackslashes(parseType("\\App\\Models\\Post|null"))).toEqual({
+      kind: "union",
+      types: [{ kind: "class", name: "App\\Models\\Post" }, { kind: "scalar", name: "null" }],
+    });
+    expect(stripLeadingBackslashes(parseType("?\\App\\Models\\Post"))).toEqual({
+      kind: "nullable",
+      inner: { kind: "class", name: "App\\Models\\Post" },
+    });
+    expect(stripLeadingBackslashes(parseType("\\App\\Models\\Post[]"))).toEqual({
+      kind: "array",
+      itemType: { kind: "class", name: "App\\Models\\Post" },
+    });
+    expect(stripLeadingBackslashes(parseType("\\Illuminate\\Support\\Collection<\\App\\Models\\Post>"))).toEqual({
+      kind: "generic",
+      base: "Illuminate\\Support\\Collection",
+      typeArguments: [{ kind: "class", name: "App\\Models\\Post" }],
+    });
+  });
+
+  it("leaves an already-bare name (no leading backslash) unchanged", () => {
+    expect(stripLeadingBackslashes(parseType("Post"))).toEqual({ kind: "class", name: "Post" });
   });
 });
 
@@ -134,12 +168,17 @@ describe("parseType against fixtures/minimal-laravel-app", () => {
     const fileIndex = new SymbolIndex().indexDocument(parseDocument(uri, source));
 
     const post = fileIndex.symbols.find((s) => s.kind === "class" && s.name === "Post");
+    // `parseType` alone, same as `docBlock.properties` stores it — the fixture's
+    // real docblock writes this one fully-qualified (`\App\Models\PostStatus`);
+    // that leading `\` is preserved here since this test bypasses `walk.ts`'s
+    // `resolveDocClassNames` (the actual indexed `IndexedSymbol.propertyType`
+    // already goes through that and comes out backslash-free — see `walk.spec.ts`).
     const propertyTypes = post?.docBlock?.properties.map((p) => parseType(p.type));
 
     expect(propertyTypes).toEqual([
       { kind: "scalar", name: "int" },
       { kind: "scalar", name: "string" },
-      { kind: "class", name: "App\\Models\\PostStatus" },
+      { kind: "class", name: "\\App\\Models\\PostStatus" },
     ]);
   });
 });
